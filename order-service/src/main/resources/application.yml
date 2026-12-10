@@ -1,0 +1,25 @@
+server:
+  port: ${SERVER_PORT:8085}
+
+spring:
+  application:
+    name: order-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.apicurio.registry.serde.avro.AvroKafkaSerializer
+      # Wait for all in-sync replicas (min.insync.replicas=2) before a send counts as done.
+      acks: all
+      properties:
+        # No duplicates from producer retries; the broker drops a resent batch it already has.
+        enable.idempotence: true
+        linger.ms: 5
+        apicurio.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+        apicurio.registry.auto-register: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

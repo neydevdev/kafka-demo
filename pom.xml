@@ -21,6 +21,11 @@
 
   <modules>
     <module>common-events</module>
+    <module>common-kafka</module>
+    <module>test-support</module>
+    <module>order-service</module>
+    <module>inventory-service</module>
+    <module>notification-service</module>
   </modules>
 
   <properties>
@@ -50,6 +55,16 @@
       <dependency>
         <groupId>dev.kafkademo</groupId>
         <artifactId>common-events</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.kafkademo</groupId>
+        <artifactId>common-kafka</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.kafkademo</groupId>
+        <artifactId>test-support</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
@@ -192,6 +207,8 @@
         <configuration>
           <excludes>
             <exclude>dev/kafkademo/events/avro/**</exclude>
+            <!-- Spring Boot main classes: one line that only calls SpringApplication.run -->
+            <exclude>**/*Application.class</exclude>
           </excludes>
         </configuration>
         <executions>

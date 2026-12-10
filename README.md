@@ -12,9 +12,9 @@ RabbitMQ where the difference is worth seeing:
 Plus the reliability patterns every real consumer needs: retries, duplicate events and
 dead-letter handling.
 
-> Status: **M0, foundations.** The local Kafka cluster, Schema Registry, Kafka UI, Postgres, topics
-> and event schemas are in place. Services and scenarios arrive in milestones M1 to M5 (see
-> [Roadmap](#roadmap)).
+> Status: **M1, pub/sub and consumer groups.** The cluster, registry and schemas from M0, plus
+> `order-service`, `inventory-service` and `notification-service`, and runnable scenarios 1 and 4.
+> Later scenarios arrive in M2 to M5 (see [Roadmap](#roadmap)).
 
 ## Requirements
 
@@ -50,6 +50,14 @@ docker compose run --rm topic-init
 | Kafka bootstrap from containers | `kafka-1:19092,kafka-2:19092,kafka-3:19092` |
 | Postgres | `localhost:5432`, database `kafkademo`, user and password `kafkademo` |
 
+Then start the services and run the scenarios:
+
+```bash
+make apps        # build jars and images, start the 3 services (needs JDK 25)
+make scenario-1  # pub/sub
+make scenario-4  # consumer groups
+```
+
 Stop with `make down` (keeps data) or `make reset` (deletes topics, offsets, schemas and tables).
 Run `make help` for every target.
 
@@ -63,12 +71,54 @@ Run `make help` for every target.
 | `kafka-ui` | `kafbat/kafka-ui` | Browse topics, partitions, offsets, messages and consumer group lag. |
 | `postgres` | `postgres:17-alpine` | Read models, the dedup table for idempotent consumers, and later the Kafka Connect JDBC sink target. |
 
+Services (profile `apps`, built from this repo):
+
+| Service | Host port | Consumer group | What it does |
+| --- | --- | --- | --- |
+| `order-service` | 8085 | none (producer) | `POST /api/v1/orders` and `POST /api/v1/orders/generate` publish `OrderPlaced`, keyed by `customerId` |
+| `inventory-service` | 8100 to 8111, one per replica | `inventory` | Reserves stock per SKU. Scale it to watch partitions move between members. |
+| `notification-service` | 8120 to 8125, one per replica | `notification` | Sends a fake confirmation, 200 ms each (`NOTIFICATION_DELAY`), so lag builds up in this group only |
+
+Every consumer exposes `GET /api/v1/consumer/stats` (partitions it owns, records processed per
+partition) and logs `REBALANCE` lines when partitions move. Ready-made requests are in
+[`scenarios.http`](scenarios.http).
+
 Cluster settings worth knowing (see [`docker-compose.yml`](docker-compose.yml)):
 
 - `default.replication.factor=3` and `min.insync.replicas=2`: with `acks=all`, a write survives
   one broker going down.
 - `auto.create.topics.enable=false`: a typo in a topic name fails fast instead of silently
   creating a new topic.
+
+## Scenarios
+
+### 1. Pub/sub (`make scenario-1`)
+
+1. `order-service` publishes 20 orders to `orders.placed.v1`. It knows nothing about consumers.
+2. Groups `inventory` and `notification` each receive all 20, with their own committed offsets.
+3. A brand-new group reads the topic from the beginning and gets every event ever published.
+
+**Compared with RabbitMQ:** a fanout exchange with one queue per subscriber also fans out, but a
+queue bound later only receives new messages, and a message is deleted once acknowledged.
+
+### 4. Consumer groups (`make scenario-4`)
+
+1. Scale `inventory-service` from 1 to 3 replicas: the 6 partitions are split 2, 2, 2.
+2. Publish 600 orders: each replica processes only the partitions it owns, and every event is
+   processed once in the group.
+3. Kill a replica: its partitions move to the survivors within seconds. Group `notification` is
+   not affected.
+4. Scale to 8 replicas: 6 get one partition each, 2 sit idle. Partitions cap a group's parallelism.
+
+The services use the broker-driven rebalance protocol from KIP-848 (`group.protocol=consumer`,
+default since Kafka 4.0). To compare it with the older client-driven protocol, run
+`GROUP_PROTOCOL=classic make scenario-4`. Switching recreates the containers, and with `classic`
+a new member can wait about 45 s for the old member's session to expire before it gets partitions.
+That wait is one of the problems KIP-848 removes.
+
+**Compared with RabbitMQ:** competing consumers on one queue share work with no partition cap, but
+lose per-key ordering once there is more than one consumer, and a second independent "group" needs
+its own queue fed by an exchange.
 
 ## Topics
 
@@ -101,8 +151,11 @@ are generated at build time into `dev.kafkademo.events.avro`.
 field with a default is backward compatible; adding a required field is not.
 
 Avro 1.12 only deserializes classes from trusted packages. The build sets
-`org.apache.avro.SERIALIZABLE_PACKAGES=dev.kafkademo.events.avro` for tests; services set the same
-property at startup.
+`org.apache.avro.SERIALIZABLE_PACKAGES=dev.kafkademo.events.avro` for tests, and every service calls
+`AvroTrustedPackages.register()` first thing in `main`.
+
+Producers and consumers use Apicurio's Avro serde. Schemas are registered on first send under the
+subject `orders.placed.v1-value`. Kafka UI decodes the values through the registry.
 
 ## Build and quality checks
 
@@ -110,7 +163,9 @@ property at startup.
 ./mvnw verify
 ```
 
-Runs, in order: Error Prone at compile time, unit tests, Spotless (google-java-format, AOSP
+Integration tests start Kafka and Apicurio with Testcontainers, so Docker must be running.
+
+Runs, in order: Error Prone at compile time, unit and integration tests, Spotless (google-java-format, AOSP
 style), Checkstyle, SpotBugs, and JaCoCo (90% line coverage on hand-written code; generated Avro
 classes are excluded). Fix formatting with `./mvnw spotless:apply`.
 
@@ -132,10 +187,18 @@ chmod +x .git/hooks/pre-commit
 ```
 kafka-demo/
 ├── common-events/          Avro schemas, generated classes, topic names
+├── common-kafka/           Partition assignment tracking and consumer stats endpoint
+├── test-support/           Testcontainers Kafka and Apicurio for integration tests
+├── order-service/          Producer: REST to OrderPlaced
+├── inventory-service/      Consumer group "inventory"
+├── notification-service/   Consumer group "notification", deliberately slow
 ├── config/                 Checkstyle and SpotBugs rules
 ├── docker/
 │   ├── kafka/              topics.csv and the topic-init script
-│   └── postgres/init/      Creates the registry database on first start
+│   ├── postgres/init/      Creates the registry database on first start
+│   └── service.Dockerfile  Runtime image for every service
+├── scripts/                Scenario scripts
+├── scenarios.http          Ready-made REST requests
 ├── docker-compose.yml
 ├── Makefile
 └── pom.xml                 Parent POM: Spring Boot 4.2, Java 25, quality plugins
