@@ -173,6 +173,19 @@ services:
     environment:
       <<: *app-env
       GROUP_PROTOCOL: ${GROUP_PROTOCOL:-consumer}
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-kafkademo}
+      DB_USERNAME: ${POSTGRES_USER:-kafkademo}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-kafkademo}
+      # Delays before retry 1, 2 and 3: 1 s, 10 s, 60 s.
+      RETRY_INITIAL_DELAY_MS: ${RETRY_INITIAL_DELAY_MS:-1000}
+      RETRY_MULTIPLIER: ${RETRY_MULTIPLIER:-10}
+      RETRY_MAX_DELAY_MS: ${RETRY_MAX_DELAY_MS:-60000}
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      schema-registry: { condition: service_started }
+      postgres: { condition: service_healthy }
 
   notification-service:
     <<: *app-common
@@ -194,6 +207,24 @@ services:
     environment:
       <<: *app-env
       GROUP_PROTOCOL: ${GROUP_PROTOCOL:-consumer}
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-kafkademo}
+      DB_USERNAME: ${POSTGRES_USER:-kafkademo}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-kafkademo}
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      schema-registry: { condition: service_started }
+      postgres: { condition: service_healthy }
+
+  dlq-admin:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: dlq-admin } }
+    image: kafka-demo/dlq-admin
+    ports:
+      - "8090:8080"
+    environment:
+      <<: *app-env
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-kafkademo}
       DB_USERNAME: ${POSTGRES_USER:-kafkademo}
       DB_PASSWORD: ${POSTGRES_PASSWORD:-kafkademo}

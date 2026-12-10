@@ -1,0 +1,40 @@
+server:
+  port: ${SERVER_PORT:8090}
+
+spring:
+  application:
+    name: dlq-admin
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/kafkademo}
+    username: ${DB_USERNAME:kafkademo}
+    password: ${DB_PASSWORD:kafkademo}
+  flyway:
+    schemas: dlq
+    default-schema: dlq
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    consumer:
+      # No group: dlq-admin reads the dead-letter topic by partition and offset, like a browser,
+      # and never commits offsets.
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+    producer:
+      # Replay writes the original bytes back unchanged: they are already Avro, or they are the
+      # malformed payload, which dlq-admin refuses to replay.
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+
+app:
+  # Used only to show payloads as JSON; replay never re-serializes.
+  schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+  dead-letter-topic: orders.placed.v1-dlt
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

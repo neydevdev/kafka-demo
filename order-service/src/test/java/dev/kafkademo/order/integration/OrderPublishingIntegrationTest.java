@@ -6,13 +6,18 @@ import dev.kafkademo.events.AvroTrustedPackages;
 import dev.kafkademo.events.Topics;
 import dev.kafkademo.events.avro.OrderPlaced;
 import dev.kafkademo.order.dto.CreateOrderRequest;
+import dev.kafkademo.order.dto.DuplicateOrderRequest;
+import dev.kafkademo.order.dto.DuplicatesSentResponse;
 import dev.kafkademo.order.dto.GenerateOrdersRequest;
 import dev.kafkademo.order.dto.GenerateOrdersResponse;
+import dev.kafkademo.order.dto.MalformedEventRequest;
+import dev.kafkademo.order.dto.MalformedSentResponse;
 import dev.kafkademo.order.dto.OrderAcceptedResponse;
 import dev.kafkademo.order.dto.OrderItemRequest;
 import dev.kafkademo.order.service.OrderService;
 import dev.kafkademo.testsupport.KafkaTestInfrastructure;
 import io.apicurio.registry.serde.avro.AvroKafkaDeserializer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -24,11 +29,14 @@ import java.util.stream.Collectors;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -89,6 +97,46 @@ class OrderPublishingIntegrationTest {
         assertThat(partitionsByCustomer.values()).allSatisfy(set -> assertThat(set).hasSize(1));
     }
 
+    @Test
+    void duplicatesShareTheEventIdAndSitAtConsecutiveOffsets() {
+        DuplicatesSentResponse sent =
+                orderService.publishDuplicates(
+                        new DuplicateOrderRequest(
+                                new CreateOrderRequest(
+                                        "cust-dup", List.of(new OrderItemRequest("SKU-1", 1, 100))),
+                                3));
+
+        assertThat(sent.offsets()).hasSize(3);
+        assertThat(sent.offsets().get(2) - sent.offsets().get(0)).isEqualTo(2);
+        List<ConsumerRecord<String, OrderPlaced>> copies =
+                readAll().stream()
+                        .filter(r -> r.value().getEventId().equals(sent.eventId()))
+                        .toList();
+        assertThat(copies).hasSize(3).allMatch(r -> r.partition() == sent.partition());
+    }
+
+    @Test
+    void malformedRecordIsWrittenAsRawBytes() {
+        MalformedSentResponse sent =
+                orderService.publishMalformed(new MalformedEventRequest("cust-poison"));
+
+        Map<String, Object> config =
+                Map.of(
+                        ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                        KafkaTestInfrastructure.bootstrapServers());
+        try (KafkaConsumer<String, byte[]> consumer =
+                new KafkaConsumer<>(
+                        config, new StringDeserializer(), new ByteArrayDeserializer())) {
+            TopicPartition partition = new TopicPartition(sent.topic(), sent.partition());
+            consumer.assign(List.of(partition));
+            consumer.seek(partition, sent.offset());
+            ConsumerRecord<String, byte[]> record =
+                    consumer.poll(Duration.ofSeconds(10)).records(partition).getFirst();
+            assertThat(record.key()).isEqualTo("cust-poison");
+            assertThat(new String(record.value(), StandardCharsets.UTF_8)).contains("not-avro");
+        }
+    }
+
     private static List<ConsumerRecord<String, OrderPlaced>> readAll() {
         Map<String, Object> config = new HashMap<>();
         config.put(
@@ -97,7 +145,9 @@ class OrderPublishingIntegrationTest {
         config.put(ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID());
         config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, AvroKafkaDeserializer.class);
+        // Malformed records from the poison-pill test come back with a null value and are skipped.
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ErrorHandlingDeserializer.class);
+        config.put(ErrorHandlingDeserializer.VALUE_DESERIALIZER_CLASS, AvroKafkaDeserializer.class);
         config.put("apicurio.registry.url", KafkaTestInfrastructure.registryUrl());
         config.put("apicurio.registry.use-specific-avro-reader", true);
 
@@ -111,7 +161,12 @@ class OrderPublishingIntegrationTest {
                 if (batch.isEmpty() && !records.isEmpty()) {
                     emptyPolls++;
                 }
-                batch.forEach(records::add);
+                batch.forEach(
+                        record -> {
+                            if (record.value() != null) {
+                                records.add(record);
+                            }
+                        });
             }
         }
         return records;

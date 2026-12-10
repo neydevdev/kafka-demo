@@ -1,5 +1,6 @@
 package dev.kafkademo.inventory.config;
 
+import dev.kafkademo.events.Topics;
 import dev.kafkademo.kafka.ConsumptionStats;
 import dev.kafkademo.kafka.RebalanceTracker;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,7 +12,8 @@ import org.springframework.kafka.core.ConsumerFactory;
 
 /**
  * Listener containers built from Spring Boot's spring.kafka.* settings, plus a rebalance listener
- * that logs and records which partitions this instance owns.
+ * that logs and records which partitions of orders.placed.v1 this instance owns. The retry and
+ * dead-letter topics use the same factory but are left out of those stats.
  */
 @Configuration
 public class KafkaConsumerConfig {
@@ -31,7 +33,9 @@ public class KafkaConsumerConfig {
         ConcurrentKafkaListenerContainerFactory<Object, Object> factory =
                 new ConcurrentKafkaListenerContainerFactory<>();
         configurer.configure(factory, consumerFactory);
-        factory.getContainerProperties().setConsumerRebalanceListener(new RebalanceTracker(stats));
+        factory.getContainerProperties()
+                .setConsumerRebalanceListener(
+                        new RebalanceTracker(stats, Topics.ORDERS_PLACED::equals));
         return factory;
     }
 }

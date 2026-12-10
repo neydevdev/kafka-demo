@@ -7,7 +7,7 @@ BOOT    := kafka-1:19092,kafka-2:19092,kafka-3:19092
 TOPIC   ?= orders.placed.v1
 
 .DEFAULT_GOAL := help
-.PHONY: help up down reset ps logs topics describe groups smoke build verify apps apps-down observe scenario-1 scenario-2 scenario-3 scenario-4
+.PHONY: help up down reset ps logs topics describe groups smoke build verify apps apps-down observe scenario-1 scenario-2 scenario-3 scenario-4 scenario-5
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -44,9 +44,9 @@ smoke: ## Produce 3 keyed messages to retention-demo.v1 and read them back
 		--from-beginning --max-messages 3 --timeout-ms 10000 \
 		--property print.key=true --property print.partition=true --property print.offset=true
 
-SERVICES := order-service inventory-service notification-service analytics-service
+SERVICES := order-service inventory-service notification-service analytics-service dlq-admin
 
-apps: build ## Build jars and images, start the four Spring Boot services
+apps: build ## Build jars and images, start the Spring Boot services
 	$(COMPOSE) --profile apps up -d --build --wait $(SERVICES)
 
 apps-down: ## Stop the Spring Boot services, keep Kafka running
@@ -66,6 +66,9 @@ scenario-3: ## Replay: rebuild the analytics read model from offset 0 or a times
 
 scenario-4: ## Consumer groups: scale, kill a member, exceed partition count
 	./scripts/scenario-4-consumer-groups.sh
+
+scenario-5: ## Reliability: duplicates, retry topics, poison pills, dead letters and replay
+	./scripts/scenario-5-reliability.sh
 
 build: ## Compile and package all modules, skipping tests
 	./mvnw -B -ntp package -DskipTests
