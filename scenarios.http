@@ -26,3 +26,21 @@ GET http://localhost:8120/api/v1/consumer/stats
 
 ### Notification replica 1: confirmations sent and the simulated delay
 GET http://localhost:8120/api/v1/notifications
+
+### Analytics read model totals
+GET http://localhost:8088/api/v1/analytics/summary
+
+### Top 5 customers by revenue
+GET http://localhost:8088/api/v1/analytics/customers?limit=5
+
+### Replay everything: rewind group "analytics" to offset 0 and rebuild the read model
+POST http://localhost:8088/api/v1/replay
+Content-Type: application/json
+
+{"from": "BEGINNING"}
+
+### Replay from a point in time (change the timestamp)
+POST http://localhost:8088/api/v1/replay
+Content-Type: application/json
+
+{"from": "TIMESTAMP", "timestamp": "2026-12-10T21:00:00Z"}

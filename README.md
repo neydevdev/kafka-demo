@@ -12,9 +12,9 @@ RabbitMQ where the difference is worth seeing:
 Plus the reliability patterns every real consumer needs: retries, duplicate events and
 dead-letter handling.
 
-> Status: **M1, pub/sub and consumer groups.** The cluster, registry and schemas from M0, plus
-> `order-service`, `inventory-service` and `notification-service`, and runnable scenarios 1 and 4.
-> Later scenarios arrive in M2 to M5 (see [Roadmap](#roadmap)).
+> Status: **M2, partitions and replay.** Scenarios 1 to 4 run end to end: pub/sub, parallelism,
+> replay and consumer groups, with a Grafana lag dashboard. Reliability (M3), Streams and Connect
+> (M4) and the RabbitMQ side (M5) come next (see [Roadmap](#roadmap)).
 
 ## Requirements
 
@@ -53,8 +53,11 @@ docker compose run --rm topic-init
 Then start the services and run the scenarios:
 
 ```bash
-make apps        # build jars and images, start the 3 services (needs JDK 25)
+make apps        # build jars and images, start the 4 services (needs JDK 25)
+make observe     # optional: Grafana lag dashboard on http://localhost:3000
 make scenario-1  # pub/sub
+make scenario-2  # partitions and parallelism
+make scenario-3  # persistence and replay
 make scenario-4  # consumer groups
 ```
 
@@ -78,9 +81,18 @@ Services (profile `apps`, built from this repo):
 | `order-service` | 8085 | none (producer) | `POST /api/v1/orders` and `POST /api/v1/orders/generate` publish `OrderPlaced`, keyed by `customerId` |
 | `inventory-service` | 8100 to 8111, one per replica | `inventory` | Reserves stock per SKU. Scale it to watch partitions move between members. |
 | `notification-service` | 8120 to 8125, one per replica | `notification` | Sends a fake confirmation, 200 ms each (`NOTIFICATION_DELAY`), so lag builds up in this group only |
+| `analytics-service` | 8088 | `analytics` | Writes every order to a Postgres read model (`analytics.orders`) and rebuilds it with `POST /api/v1/replay` |
+
+Observability (profile `observe`, `make observe`):
+
+| Service | URL | Notes |
+| --- | --- | --- |
+| Grafana | http://localhost:3000 | No login. Home dashboard: members, lag and throughput per group, lag per partition |
+| Prometheus | http://localhost:9090 | Scrapes `kafka-exporter` every 5 s |
 
 Every consumer exposes `GET /api/v1/consumer/stats` (partitions it owns, records processed per
-partition) and logs `REBALANCE` lines when partitions move. Ready-made requests are in
+partition, and `outOfOrderEvents`: events older than an earlier event with the same key) and logs
+`REBALANCE` lines when partitions move. Ready-made requests are in
 [`scenarios.http`](scenarios.http).
 
 Cluster settings worth knowing (see [`docker-compose.yml`](docker-compose.yml)):
@@ -100,6 +112,48 @@ Cluster settings worth knowing (see [`docker-compose.yml`](docker-compose.yml)):
 
 **Compared with RabbitMQ:** a fanout exchange with one queue per subscriber also fans out, but a
 queue bound later only receives new messages, and a message is deleted once acknowledged.
+
+### 2. Partitions and parallelism (`make scenario-2`)
+
+1. `notification-service` takes 200 ms per event. Publish 240 orders over 60 customers with 1, 3,
+   then 6 replicas and time how long the group takes to catch up.
+2. Publish 60 orders from a single customer with 6 replicas: one key lives on one partition, so
+   only one replica can work on it.
+3. Check `outOfOrderEvents` on every replica: 0, because order is kept per partition and a key
+   always maps to the same partition.
+
+Measured locally (a laptop-sized Docker host; the spread of 60 keys over 6 partitions is uneven):
+
+| Replicas | 240 events drained in | Events/s |
+| --- | --- | --- |
+| 1 | 49 s | about 5 |
+| 3 | 24 s | about 10 |
+| 6 | 16 s | about 15 |
+| 6, all events from one customer (60 events) | 13 s | about 5 |
+
+**Compared with RabbitMQ:** competing consumers on one queue scale past any partition count, but
+two consumers can process the same customer's events out of order.
+
+### 3. Persistence and replay (`make scenario-3`)
+
+1. `analytics-service` writes 200 orders into Postgres.
+2. Delete every row of the read model.
+3. `POST /api/v1/replay {"from": "BEGINNING"}` stops the listener, rewinds group `analytics` to
+   offset 0, and restarts it: the read model is rebuilt with the same totals. Other groups are not
+   affected.
+4. `POST /api/v1/replay {"from": "TIMESTAMP", "timestamp": "..."}` finds the first offset at or
+   after the timestamp in each partition (`offsetsForTimes`), deletes only the rows read from those
+   positions, and replays from there.
+5. Retention: `retention-demo.v1` is set to 15 s and its old segment disappears; the oldest offset
+   moves forward and offsets never restart from 0.
+
+Replays are safe to repeat: each row is keyed by `order_id` and inserted with
+`ON CONFLICT DO NOTHING`, and stores the partition and offset it came from. Because replay stops
+this instance's listener, `analytics-service` runs as a single replica.
+
+**Compared with RabbitMQ:** a classic queue deletes a message once acknowledged, so there is nothing
+to replay. RabbitMQ Streams keep messages and can be read from an offset or timestamp, which is the
+RabbitMQ feature closest to a Kafka topic.
 
 ### 4. Consumer groups (`make scenario-4`)
 
@@ -192,10 +246,13 @@ kafka-demo/
 ├── order-service/          Producer: REST to OrderPlaced
 ├── inventory-service/      Consumer group "inventory"
 ├── notification-service/   Consumer group "notification", deliberately slow
+├── analytics-service/      Consumer group "analytics": Postgres read model and replay
 ├── config/                 Checkstyle and SpotBugs rules
 ├── docker/
 │   ├── kafka/              topics.csv and the topic-init script
 │   ├── postgres/init/      Creates the registry database on first start
+│   ├── prometheus/         Scrape config
+│   ├── grafana/            Datasource, dashboard provisioning and the lag dashboard
 │   └── service.Dockerfile  Runtime image for every service
 ├── scripts/                Scenario scripts
 ├── scenarios.http          Ready-made REST requests
@@ -210,7 +267,7 @@ kafka-demo/
 | --- | --- | --- |
 | M0 Foundations | Cluster, registry, UI, topics, schemas, build | `make up` and `./mvnw verify` pass |
 | M1 Pub/Sub and consumer groups | `order-service`, `inventory-service`, `notification-service` | Scenarios 1 and 4 pass |
-| M2 Partitions and replay | Load generator, `analytics-service` replay, Grafana lag dashboard | Scenarios 2 and 3 pass |
+| M2 Partitions and replay | Parallelism and ordering checks, `analytics-service` replay, Grafana lag dashboard | Scenarios 2 and 3 pass |
 | M3 Reliability | Retry topics, dedup table, DLT and `dlq-admin` | Reliability tests pass |
 | M4 Streams and Connect | `streams-app`, JDBC and Elasticsearch sinks | Scenario 5 passes |
 | M5 RabbitMQ comparison | `rabbit-compare`, demo script | Full demo runs end to end |

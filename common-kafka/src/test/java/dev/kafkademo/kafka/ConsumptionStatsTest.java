@@ -2,6 +2,7 @@ package dev.kafkademo.kafka;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.List;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,28 @@ class ConsumptionStatsTest {
 
         assertThat(stats.snapshot().assignedPartitions())
                 .containsExactly("orders.placed.v1-0", "orders.placed.v1-2");
+    }
+
+    @Test
+    void eventsInOrderPerKeyAreNotFlagged() {
+        Instant t0 = Instant.parse("2026-12-10T12:00:00Z");
+        stats.recordProcessed("orders.placed.v1", 1, "cust-1", t0);
+        stats.recordProcessed("orders.placed.v1", 1, "cust-1", t0);
+        stats.recordProcessed("orders.placed.v1", 1, "cust-1", t0.plusSeconds(1));
+        stats.recordProcessed("orders.placed.v1", 2, "cust-2", t0.minusSeconds(60));
+
+        assertThat(stats.snapshot().outOfOrderEvents()).isZero();
+        assertThat(stats.snapshot().processedTotal()).isEqualTo(4);
+    }
+
+    @Test
+    void olderEventForAKeyIsCountedAsOutOfOrder() {
+        Instant t0 = Instant.parse("2026-12-10T12:00:00Z");
+        stats.recordProcessed("orders.placed.v1", 1, "cust-1", t0.plusSeconds(5));
+        stats.recordProcessed("orders.placed.v1", 1, "cust-1", t0);
+        stats.recordProcessed("orders.placed.v1", 1, "cust-1", t0.plusSeconds(2));
+
+        assertThat(stats.snapshot().outOfOrderEvents()).isEqualTo(2);
     }
 
     @Test

@@ -31,7 +31,8 @@ public class OrderPlacedListener {
     public void onOrderPlaced(ConsumerRecord<String, OrderPlaced> record) {
         OrderPlaced order = record.value();
         notificationService.sendOrderConfirmation(order);
-        stats.recordProcessed(record.topic(), record.partition());
+        stats.recordProcessed(
+                record.topic(), record.partition(), record.key(), order.getOccurredAt());
         log.info(
                 "NOTIFIED orderId={} key={} partition={} offset={}",
                 order.getOrderId(),
