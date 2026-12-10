@@ -7,20 +7,20 @@ BOOT    := kafka-1:19092,kafka-2:19092,kafka-3:19092
 TOPIC   ?= orders.placed.v1
 
 .DEFAULT_GOAL := help
-.PHONY: help up down reset ps logs topics describe groups smoke build verify
+.PHONY: help up down reset ps logs topics describe groups smoke build verify apps apps-down scenario-1 scenario-4
 
 help: ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 up: ## Start the core stack and create topics
 	$(COMPOSE) up -d --wait kafka-1 kafka-2 kafka-3 postgres schema-registry kafka-ui
 	$(COMPOSE) run --rm topic-init
 
 down: ## Stop containers, keep data
-	$(COMPOSE) down
+	$(COMPOSE) --profile apps down
 
 reset: ## Stop containers and delete all data (topics, offsets, schemas, tables)
-	$(COMPOSE) down --volumes --remove-orphans
+	$(COMPOSE) --profile apps down --volumes --remove-orphans
 
 ps: ## Show container status
 	$(COMPOSE) ps -a
@@ -43,6 +43,18 @@ smoke: ## Produce 3 keyed messages to retention-demo.v1 and read them back
 	$(KAFKA)/kafka-console-consumer.sh --bootstrap-server $(BOOT) --topic retention-demo.v1 \
 		--from-beginning --max-messages 3 --timeout-ms 10000 \
 		--property print.key=true --property print.partition=true --property print.offset=true
+
+apps: build ## Build jars and images, start order, inventory and notification services
+	$(COMPOSE) --profile apps up -d --build --wait order-service inventory-service notification-service
+
+apps-down: ## Stop the Spring Boot services, keep Kafka running
+	$(COMPOSE) --profile apps rm -sf order-service inventory-service notification-service
+
+scenario-1: ## Pub/sub: one producer, independent subscribers, late subscriber reads history
+	./scripts/scenario-1-pubsub.sh
+
+scenario-4: ## Consumer groups: scale, kill a member, exceed partition count
+	./scripts/scenario-4-consumer-groups.sh
 
 build: ## Compile and package all modules, skipping tests
 	./mvnw -B -ntp package -DskipTests

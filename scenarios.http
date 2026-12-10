@@ -1,0 +1,28 @@
+### Place one order (customerId is the message key, so it picks the partition)
+POST http://localhost:8085/api/v1/orders
+Content-Type: application/json
+
+{
+  "customerId": "cust-7",
+  "items": [
+    {"sku": "SKU-1", "quantity": 2, "unitPriceCents": 1500}
+  ]
+}
+
+### Generate 600 orders over 50 customers; the response shows the spread per partition
+POST http://localhost:8085/api/v1/orders/generate
+Content-Type: application/json
+
+{"count": 600, "customers": 50}
+
+### Inventory replica 1: partitions it owns and records processed (replicas use ports 8100-8111)
+GET http://localhost:8100/api/v1/consumer/stats
+
+### Inventory replica 1: units reserved per SKU
+GET http://localhost:8100/api/v1/inventory/reservations
+
+### Notification replica 1 (ports 8120-8125): partitions and records processed
+GET http://localhost:8120/api/v1/consumer/stats
+
+### Notification replica 1: confirmations sent and the simulated delay
+GET http://localhost:8120/api/v1/notifications

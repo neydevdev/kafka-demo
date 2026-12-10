@@ -1,6 +1,7 @@
 name: kafka-demo
 
 # Core services (no profile) start with `docker compose up -d`.
+# Profile "apps" adds the Spring Boot services; build their jars first (`make build`).
 # Later milestones add profiles: integration (Connect, Elasticsearch), compare (RabbitMQ),
 # observe (Prometheus, Grafana).
 
@@ -13,6 +14,20 @@ x-kafka-common: &kafka-common
     timeout: 5s
     retries: 30
     start_period: 10s
+
+x-app-common: &app-common
+  profiles: ["apps"]
+  restart: unless-stopped
+  depends_on:
+    kafka-1: { condition: service_healthy }
+    kafka-2: { condition: service_healthy }
+    kafka-3: { condition: service_healthy }
+    schema-registry: { condition: service_started }
+
+x-app-env: &app-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+  SCHEMA_REGISTRY_URL: http://schema-registry:8080/apis/registry/v3
+  JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
 
 x-kafka-env: &kafka-env
   CLUSTER_ID: ${KAFKA_CLUSTER_ID:-5L6g3nShT-eMCtK--X86sw}
@@ -109,6 +124,8 @@ services:
       KAFKA_CLUSTERS_0_NAME: kafka-demo
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
       KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8080/apis/ccompat/v7
+      # Decode Avro values through the registry by default instead of showing raw bytes.
+      KAFKA_CLUSTERS_0_DEFAULTVALUESERDE: SchemaRegistry
       DYNAMIC_CONFIG_ENABLED: "true"
     depends_on:
       kafka-1: { condition: service_healthy }
@@ -133,6 +150,40 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+
+  # ── Spring Boot services (profile: apps) ────────────────────────────────────
+
+  order-service:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: order-service } }
+    image: kafka-demo/order-service
+    ports:
+      - "8085:8080"
+    environment:
+      <<: *app-env
+
+  # Scalable: `docker compose up -d --scale inventory-service=3`. Each replica gets a host port
+  # from the range, and all replicas join consumer group "inventory".
+  inventory-service:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: inventory-service } }
+    image: kafka-demo/inventory-service
+    ports:
+      - "8100-8111:8080"
+    environment:
+      <<: *app-env
+      GROUP_PROTOCOL: ${GROUP_PROTOCOL:-consumer}
+
+  notification-service:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: notification-service } }
+    image: kafka-demo/notification-service
+    ports:
+      - "8120-8125:8080"
+    environment:
+      <<: *app-env
+      GROUP_PROTOCOL: ${GROUP_PROTOCOL:-consumer}
+      NOTIFICATION_DELAY: ${NOTIFICATION_DELAY:-200ms}
 
 volumes:
   kafka_1_data:

@@ -1,0 +1,119 @@
+package dev.kafkademo.order.integration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.kafkademo.events.AvroTrustedPackages;
+import dev.kafkademo.events.Topics;
+import dev.kafkademo.events.avro.OrderPlaced;
+import dev.kafkademo.order.dto.CreateOrderRequest;
+import dev.kafkademo.order.dto.GenerateOrdersRequest;
+import dev.kafkademo.order.dto.GenerateOrdersResponse;
+import dev.kafkademo.order.dto.OrderAcceptedResponse;
+import dev.kafkademo.order.dto.OrderItemRequest;
+import dev.kafkademo.order.service.OrderService;
+import dev.kafkademo.testsupport.KafkaTestInfrastructure;
+import io.apicurio.registry.serde.avro.AvroKafkaDeserializer;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/** Real broker and registry: the event is serialized with Avro and lands on the keyed partition. */
+@SpringBootTest
+class OrderPublishingIntegrationTest {
+
+    @Autowired private OrderService orderService;
+
+    @DynamicPropertySource
+    static void kafka(DynamicPropertyRegistry registry) {
+        KafkaTestInfrastructure.registerProperties(registry);
+    }
+
+    @BeforeAll
+    static void createTopic() {
+        AvroTrustedPackages.register();
+        KafkaTestInfrastructure.createTopic(Topics.ORDERS_PLACED, 6);
+    }
+
+    @Test
+    void placedOrderIsReadableAsAvroAtTheReturnedOffset() {
+        OrderAcceptedResponse accepted =
+                orderService.placeOrder(
+                        new CreateOrderRequest(
+                                "cust-avro", List.of(new OrderItemRequest("SKU-9", 3, 250))));
+
+        ConsumerRecord<String, OrderPlaced> record =
+                readAll().stream()
+                        .filter(r -> r.value().getOrderId().equals(accepted.orderId()))
+                        .findFirst()
+                        .orElseThrow();
+
+        assertThat(record.key()).isEqualTo("cust-avro");
+        assertThat(record.partition()).isEqualTo(accepted.partition());
+        assertThat(record.offset()).isEqualTo(accepted.offset());
+        assertThat(record.value().getTotalCents()).isEqualTo(750);
+        assertThat(record.value().getEventId()).isEqualTo(accepted.eventId());
+    }
+
+    @Test
+    void sameCustomerAlwaysLandsOnTheSamePartition() {
+        GenerateOrdersResponse response =
+                orderService.generateOrders(new GenerateOrdersRequest(60, 6));
+
+        assertThat(response.sent()).isEqualTo(60);
+        assertThat(response.sentPerPartition().values().stream().mapToLong(Long::longValue).sum())
+                .isEqualTo(60);
+        Map<String, Set<Integer>> partitionsByCustomer =
+                readAll().stream()
+                        .filter(r -> r.key().startsWith("cust-") && !r.key().equals("cust-avro"))
+                        .collect(
+                                Collectors.groupingBy(
+                                        ConsumerRecord::key,
+                                        Collectors.mapping(
+                                                ConsumerRecord::partition, Collectors.toSet())));
+        assertThat(partitionsByCustomer).hasSize(6);
+        assertThat(partitionsByCustomer.values()).allSatisfy(set -> assertThat(set).hasSize(1));
+    }
+
+    private static List<ConsumerRecord<String, OrderPlaced>> readAll() {
+        Map<String, Object> config = new HashMap<>();
+        config.put(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                KafkaTestInfrastructure.bootstrapServers());
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID());
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, AvroKafkaDeserializer.class);
+        config.put("apicurio.registry.url", KafkaTestInfrastructure.registryUrl());
+        config.put("apicurio.registry.use-specific-avro-reader", true);
+
+        List<ConsumerRecord<String, OrderPlaced>> records = new ArrayList<>();
+        try (KafkaConsumer<String, OrderPlaced> consumer = new KafkaConsumer<>(config)) {
+            consumer.subscribe(List.of(Topics.ORDERS_PLACED));
+            long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            int emptyPolls = 0;
+            while (System.nanoTime() < deadline && emptyPolls < 3) {
+                var batch = consumer.poll(Duration.ofSeconds(1));
+                if (batch.isEmpty() && !records.isEmpty()) {
+                    emptyPolls++;
+                }
+                batch.forEach(records::add);
+            }
+        }
+        return records;
+    }
+}

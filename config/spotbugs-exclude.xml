@@ -4,4 +4,13 @@
   <Match>
     <Package name="~dev\.kafkademo\.events\.avro.*"/>
   </Match>
+
+  <!--
+    EI_EXPOSE_REP / EI_EXPOSE_REP2 flag every Spring bean that keeps an injected collaborator
+    (KafkaTemplate, Clock, services). Sharing those singletons is intended, so the rule is off.
+    DTO records copy their collections in compact constructors instead.
+  -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+  </Match>
 </FindBugsFilter>

@@ -14,7 +14,10 @@
     <module name="TypeName"/>
     <module name="MethodName"/>
     <module name="LocalVariableName"/>
-    <module name="ConstantName"/>
+    <module name="ConstantName">
+      <!-- Loggers are named log, as in the Spring code style -->
+      <property name="format" value="^log$|^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$"/>
+    </module>
     <module name="PackageName">
       <property name="format" value="^[a-z]+(\.[a-z][a-z0-9]*)*$"/>
     </module>
