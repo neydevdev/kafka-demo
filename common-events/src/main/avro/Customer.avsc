@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "Customer",
+  "namespace": "dev.kafkademo.events.avro",
+  "doc": "Latest state of a customer. Published to the compacted topic customers.v1, keyed by customerId.",
+  "fields": [
+    {"name": "customerId", "type": "string"},
+    {"name": "name", "type": "string"},
+    {"name": "country", "type": "string"},
+    {
+      "name": "tier",
+      "type": {"type": "enum", "name": "CustomerTier", "symbols": ["STANDARD", "GOLD"], "default": "STANDARD"},
+      "default": "STANDARD"
+    }
+  ]
+}

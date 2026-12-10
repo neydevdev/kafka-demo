@@ -1,0 +1,30 @@
+{
+  "type": "record",
+  "name": "OrderPlaced",
+  "namespace": "dev.kafkademo.events.avro",
+  "doc": "A customer placed an order. Published to orders.placed.v1, keyed by customerId.",
+  "fields": [
+    {"name": "eventId", "type": "string", "doc": "Unique per event; consumers deduplicate on it"},
+    {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "traceId", "type": ["null", "string"], "default": null},
+    {"name": "orderId", "type": "string"},
+    {"name": "customerId", "type": "string", "doc": "Message key; all events of one customer land on one partition"},
+    {
+      "name": "items",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "OrderItem",
+          "fields": [
+            {"name": "sku", "type": "string"},
+            {"name": "quantity", "type": "int"},
+            {"name": "unitPriceCents", "type": "long"}
+          ]
+        }
+      }
+    },
+    {"name": "totalCents", "type": "long"},
+    {"name": "currency", "type": "string", "default": "USD"}
+  ]
+}
