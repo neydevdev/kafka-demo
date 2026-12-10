@@ -2,8 +2,8 @@ name: kafka-demo
 
 # Core services (no profile) start with `docker compose up -d`.
 # Profile "apps" adds the Spring Boot services; build their jars first (`make build`).
-# Later milestones add profiles: integration (Connect, Elasticsearch), compare (RabbitMQ),
-# observe (Prometheus, Grafana).
+# Profile "observe" adds kafka-exporter, Prometheus and Grafana (consumer lag dashboard).
+# Later milestones add profiles: integration (Connect, Elasticsearch), compare (RabbitMQ).
 
 x-kafka-common: &kafka-common
   image: apache/kafka:${KAFKA_VERSION:-4.4.0}
@@ -184,6 +184,65 @@ services:
       <<: *app-env
       GROUP_PROTOCOL: ${GROUP_PROTOCOL:-consumer}
       NOTIFICATION_DELAY: ${NOTIFICATION_DELAY:-200ms}
+
+  analytics-service:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: analytics-service } }
+    image: kafka-demo/analytics-service
+    ports:
+      - "8088:8080"
+    environment:
+      <<: *app-env
+      GROUP_PROTOCOL: ${GROUP_PROTOCOL:-consumer}
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-kafkademo}
+      DB_USERNAME: ${POSTGRES_USER:-kafkademo}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-kafkademo}
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      schema-registry: { condition: service_started }
+      postgres: { condition: service_healthy }
+
+  # ── Observability (profile: observe) ─────────────────────────────────────────
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:${KAFKA_EXPORTER_VERSION:-latest}
+    profiles: ["observe"]
+    restart: unless-stopped
+    command:
+      - --kafka.server=kafka-1:19092
+      - --kafka.server=kafka-2:19092
+      - --kafka.server=kafka-3:19092
+    depends_on:
+      kafka-1: { condition: service_healthy }
+
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-latest}
+    profiles: ["observe"]
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-latest}
+    profiles: ["observe"]
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Local demo only: open without login.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/kafka-lag.json
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
 
 volumes:
   kafka_1_data:

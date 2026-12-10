@@ -1,0 +1,43 @@
+server:
+  port: ${SERVER_PORT:8088}
+
+spring:
+  application:
+    name: analytics-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/kafkademo}
+    username: ${DB_USERNAME:kafkademo}
+    password: ${DB_PASSWORD:kafkademo}
+  flyway:
+    # analytics owns its tables in their own schema; other services get their own later.
+    schemas: analytics
+    default-schema: analytics
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    consumer:
+      # Group "analytics" has its own offsets, so rewinding it to replay events affects nobody else.
+      group-id: ${CONSUMER_GROUP_ID:analytics}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # ErrorHandlingDeserializer turns an undecodable record into an error the listener
+      # container can handle, instead of a poll loop that fails forever.
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: io.apicurio.registry.serde.avro.AvroKafkaDeserializer
+        apicurio.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+        apicurio.registry.use-specific-avro-reader: true
+        # consumer = the broker-driven rebalance protocol (KIP-848, default since Kafka 4.0).
+        # classic = the older client-driven protocol, kept for comparison in scenario 4.
+        group.protocol: ${GROUP_PROTOCOL:consumer}
+
+app:
+  consumer:
+    # Replay stops and restarts this instance's listener, so analytics runs as a single replica.
+    concurrency: ${CONSUMER_CONCURRENCY:3}
+    instance-id: ${HOSTNAME:local}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
