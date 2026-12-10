@@ -1,0 +1,141 @@
+name: kafka-demo
+
+# Core services (no profile) start with `docker compose up -d`.
+# Later milestones add profiles: integration (Connect, Elasticsearch), compare (RabbitMQ),
+# observe (Prometheus, Grafana).
+
+x-kafka-common: &kafka-common
+  image: apache/kafka:${KAFKA_VERSION:-4.4.0}
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "nc -z localhost 19092"]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+    start_period: 10s
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: ${KAFKA_CLUSTER_ID:-5L6g3nShT-eMCtK--X86sw}
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:29093,2@kafka-2:29093,3@kafka-3:29093
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+  KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:29093
+  # Topics are created explicitly by topic-init, so typos fail instead of creating new topics.
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 2
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 30000
+  KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+
+services:
+  kafka-1:
+    <<: *kafka-common
+    hostname: kafka-1
+    ports:
+      - "9092:9092"
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:19092,EXTERNAL://localhost:9092
+    volumes:
+      - kafka_1_data:/var/lib/kafka/data
+
+  kafka-2:
+    <<: *kafka-common
+    hostname: kafka-2
+    ports:
+      - "9093:9092"
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:19092,EXTERNAL://localhost:9093
+    volumes:
+      - kafka_2_data:/var/lib/kafka/data
+
+  kafka-3:
+    <<: *kafka-common
+    hostname: kafka-3
+    ports:
+      - "9094:9092"
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:19092,EXTERNAL://localhost:9094
+    volumes:
+      - kafka_3_data:/var/lib/kafka/data
+
+  # One-shot job: creates the topics listed in docker/kafka/topics.csv, then exits.
+  topic-init:
+    image: apache/kafka:${KAFKA_VERSION:-4.4.0}
+    restart: "no"
+    entrypoint: ["/bin/bash", "/topics/create-topics.sh"]
+    volumes:
+      - ./docker/kafka:/topics:ro
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+
+  # Apicurio Registry, with its Confluent-compatible API at /apis/ccompat/v7.
+  schema-registry:
+    image: apicurio/apicurio-registry:${APICURIO_VERSION:-3.4.0}
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    environment:
+      APICURIO_STORAGE_KIND: sql
+      APICURIO_STORAGE_SQL_KIND: postgresql
+      APICURIO_DATASOURCE_URL: jdbc:postgresql://postgres:5432/registry
+      APICURIO_DATASOURCE_USERNAME: ${POSTGRES_USER:-kafkademo}
+      APICURIO_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-kafkademo}
+      APICURIO_REST_DELETION_ARTIFACT_ENABLED: "true"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  kafka-ui:
+    image: kafbat/kafka-ui:${KAFKA_UI_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: kafka-demo
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8080/apis/ccompat/v7
+      DYNAMIC_CONFIG_ENABLED: "true"
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+
+  postgres:
+    image: postgres:${POSTGRES_VERSION:-17-alpine}
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kafkademo}
+      POSTGRES_USER: ${POSTGRES_USER:-kafkademo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kafkademo}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kafkademo} -d ${POSTGRES_DB:-kafkademo}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  kafka_1_data:
+  kafka_2_data:
+  kafka_3_data:
+  postgres_data:
