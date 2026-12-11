@@ -44,3 +44,39 @@ POST http://localhost:8088/api/v1/replay
 Content-Type: application/json
 
 {"from": "TIMESTAMP", "timestamp": "2026-12-10T21:00:00Z"}
+
+### Reliability: send the same event 3 times (consumers must reserve it once)
+POST http://localhost:8085/api/v1/orders/duplicates
+Content-Type: application/json
+
+{"copies": 3, "order": {"customerId": "cust-dup", "items": [{"sku": "SKU-1", "quantity": 1, "unitPriceCents": 500}]}}
+
+### Reliability: an order inventory rejects (more than 100 units): straight to the DLT
+POST http://localhost:8085/api/v1/orders
+Content-Type: application/json
+
+{"customerId": "cust-bad", "items": [{"sku": "SKU-1", "quantity": 500, "unitPriceCents": 500}]}
+
+### Reliability: bytes that are not Avro (a poison pill)
+POST http://localhost:8085/api/v1/orders/malformed
+Content-Type: application/json
+
+{"customerId": "cust-garbage"}
+
+### Inventory failure switch: OFF, TRANSIENT (first 2 attempts fail) or ALWAYS_FAIL
+PUT http://localhost:8100/api/v1/demo/failure-mode
+Content-Type: application/json
+
+{"mode": "TRANSIENT"}
+
+### Dead letters still waiting for a decision
+GET http://localhost:8090/api/v1/dead-letters?status=PENDING
+
+### One dead letter, with original position, exception and payload as JSON
+GET http://localhost:8090/api/v1/dead-letters/0/0
+
+### Replay a dead letter to its original topic (once)
+POST http://localhost:8090/api/v1/dead-letters/0/0/replay
+
+### Discard a dead letter
+POST http://localhost:8090/api/v1/dead-letters/0/0/discard

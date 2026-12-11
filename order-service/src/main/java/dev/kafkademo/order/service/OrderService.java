@@ -3,8 +3,12 @@ package dev.kafkademo.order.service;
 import dev.kafkademo.events.Topics;
 import dev.kafkademo.events.avro.OrderPlaced;
 import dev.kafkademo.order.dto.CreateOrderRequest;
+import dev.kafkademo.order.dto.DuplicateOrderRequest;
+import dev.kafkademo.order.dto.DuplicatesSentResponse;
 import dev.kafkademo.order.dto.GenerateOrdersRequest;
 import dev.kafkademo.order.dto.GenerateOrdersResponse;
+import dev.kafkademo.order.dto.MalformedEventRequest;
+import dev.kafkademo.order.dto.MalformedSentResponse;
 import dev.kafkademo.order.dto.OrderAcceptedResponse;
 import dev.kafkademo.order.dto.OrderItemRequest;
 import dev.kafkademo.order.mapper.OrderEventMapper;
@@ -31,11 +35,17 @@ public class OrderService {
     private static final long GENERATED_PRICE_CENTS = 1_000;
 
     private final OrderEventPublisher publisher;
+    private final MalformedEventPublisher malformedPublisher;
     private final OrderEventMapper mapper;
     private final Clock clock;
 
-    public OrderService(OrderEventPublisher publisher, OrderEventMapper mapper, Clock clock) {
+    public OrderService(
+            OrderEventPublisher publisher,
+            MalformedEventPublisher malformedPublisher,
+            OrderEventMapper mapper,
+            Clock clock) {
         this.publisher = publisher;
+        this.malformedPublisher = malformedPublisher;
         this.mapper = mapper;
         this.clock = clock;
     }
@@ -71,6 +81,38 @@ public class OrderService {
         }
         log.info("GENERATED count={} perPartition={}", request.count(), perPartition);
         return new GenerateOrdersResponse(request.count(), Topics.ORDERS_PLACED, perPartition);
+    }
+
+    /** Same event, same eventId, sent several times: consumers must notice and skip the copies. */
+    public DuplicatesSentResponse publishDuplicates(DuplicateOrderRequest request) {
+        OrderPlaced event = newEvent(request.order());
+        List<Long> offsets = new ArrayList<>(request.copies());
+        int partition = -1;
+        for (int i = 0; i < request.copies(); i++) {
+            PublishedEvent published = publisher.publish(event);
+            partition = published.partition();
+            offsets.add(published.offset());
+        }
+        log.info(
+                "PUBLISHED-DUPLICATES orderId={} eventId={} copies={} partition={} offsets={}",
+                event.getOrderId(),
+                event.getEventId(),
+                request.copies(),
+                partition,
+                offsets);
+        return new DuplicatesSentResponse(
+                event.getOrderId(), event.getEventId(), event.getCustomerId(), partition, offsets);
+    }
+
+    public MalformedSentResponse publishMalformed(MalformedEventRequest request) {
+        PublishedEvent published = malformedPublisher.publish(request.customerId());
+        log.info(
+                "PUBLISHED-MALFORMED key={} partition={} offset={}",
+                request.customerId(),
+                published.partition(),
+                published.offset());
+        return new MalformedSentResponse(
+                request.customerId(), published.topic(), published.partition(), published.offset());
     }
 
     private OrderPlaced newEvent(CreateOrderRequest request) {

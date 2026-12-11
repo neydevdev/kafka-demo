@@ -12,8 +12,8 @@ RabbitMQ where the difference is worth seeing:
 Plus the reliability patterns every real consumer needs: retries, duplicate events and
 dead-letter handling.
 
-> Status: **M2, partitions and replay.** Scenarios 1 to 4 run end to end: pub/sub, parallelism,
-> replay and consumer groups, with a Grafana lag dashboard. Reliability (M3), Streams and Connect
+> Status: **M3, reliability.** Scenarios 1 to 5 run end to end: pub/sub, parallelism, replay,
+> consumer groups, and duplicates, retries and dead letters with `dlq-admin`. Streams and Connect
 > (M4) and the RabbitMQ side (M5) come next (see [Roadmap](#roadmap)).
 
 ## Requirements
@@ -53,12 +53,13 @@ docker compose run --rm topic-init
 Then start the services and run the scenarios:
 
 ```bash
-make apps        # build jars and images, start the 4 services (needs JDK 25)
+make apps        # build jars and images, start the 5 services (needs JDK 25)
 make observe     # optional: Grafana lag dashboard on http://localhost:3000
 make scenario-1  # pub/sub
 make scenario-2  # partitions and parallelism
 make scenario-3  # persistence and replay
 make scenario-4  # consumer groups
+make scenario-5  # duplicates, retries, dead letters
 ```
 
 Stop with `make down` (keeps data) or `make reset` (deletes topics, offsets, schemas and tables).
@@ -78,10 +79,11 @@ Services (profile `apps`, built from this repo):
 
 | Service | Host port | Consumer group | What it does |
 | --- | --- | --- | --- |
-| `order-service` | 8085 | none (producer) | `POST /api/v1/orders` and `POST /api/v1/orders/generate` publish `OrderPlaced`, keyed by `customerId` |
-| `inventory-service` | 8100 to 8111, one per replica | `inventory` | Reserves stock per SKU. Scale it to watch partitions move between members. |
+| `order-service` | 8085 | none (producer) | `POST /api/v1/orders` and `POST /api/v1/orders/generate` publish `OrderPlaced`, keyed by `customerId`. `/orders/duplicates` and `/orders/malformed` send bad input on purpose. |
+| `inventory-service` | 8100 to 8111, one per replica | `inventory` | Reserves stock per SKU in Postgres, once per `eventId`. Retries through retry topics, gives up to `orders.placed.v1-dlt`. `PUT /api/v1/demo/failure-mode` injects failures. Scale it to watch partitions move between members. |
 | `notification-service` | 8120 to 8125, one per replica | `notification` | Sends a fake confirmation, 200 ms each (`NOTIFICATION_DELAY`), so lag builds up in this group only |
 | `analytics-service` | 8088 | `analytics` | Writes every order to a Postgres read model (`analytics.orders`) and rebuilds it with `POST /api/v1/replay` |
+| `dlq-admin` | 8090 | none (reads by offset) | Lists, inspects, replays and discards records in the dead-letter topic: `/api/v1/dead-letters` |
 
 Observability (profile `observe`, `make observe`):
 
@@ -174,6 +176,44 @@ That wait is one of the problems KIP-848 removes.
 lose per-key ordering once there is more than one consumer, and a second independent "group" needs
 its own queue fed by an exchange.
 
+### 5. Reliability: duplicates, retries and dead letters (`make scenario-5`)
+
+Kafka delivers **at least once**: after a crash, a rebalance or a producer resend, a consumer can
+see the same event again. The scenario takes about 2 minutes (most of it is the 60 s retry).
+
+| Step | What you send | What happens |
+| --- | --- | --- |
+| Duplicates | One event 3 times, same `eventId` (`POST /orders/duplicates`) | Reserved once. `inventory.processed_events` has `event_id` as primary key and is written in the same transaction as the stock change; copies 2 and 3 are skipped. |
+| Transient failure | `TRANSIENT` mode: the first 2 attempts of each event fail | Attempt 2 runs after 1 s on `orders.placed.v1-retry-0`, attempt 3 after 10 s on `-retry-1` and succeeds. |
+| Invalid event | An order for 500 units (the limit is 100) followed by 3 valid orders with the same key | `InvalidOrderException` is excluded from retries, so the event goes straight to `orders.placed.v1-dlt`. The 3 orders behind it in the same partition are reserved at once. |
+| Poison pill | Bytes that are not Avro (`POST /orders/malformed`) | `ErrorHandlingDeserializer` catches it; the original bytes go to the DLT unchanged. |
+| Outage | `ALWAYS_FAIL` mode | Retries after 1 s, 10 s and 60 s, then the DLT with the exception in its headers. |
+| Replay | Fix the outage, `POST /api/v1/dead-letters/{partition}/{offset}/replay` | `dlq-admin` publishes the same key and bytes to `orders.placed.v1` without the failure headers, and the order is reserved. |
+| Handle once | Replay again; replay the poison pill; discard | `409 DEAD_LETTER_ALREADY_HANDLED`, `409 PAYLOAD_UNDECODABLE`, then `DISCARDED`. |
+
+How the retries work: `@RetryableTopic` on the `inventory` listener. A failed event is published
+to the next retry topic with a "not before" timestamp, and the main topic keeps flowing. That is
+why it is called a **non-blocking** retry. The price is ordering: a retried event is processed
+after newer events with the same key. If per-key order matters more than throughput, use blocking
+retries (`DefaultErrorHandler` with a back-off) and accept that the partition waits.
+
+Kafka records cannot be edited or deleted one at a time, so `dlq-admin` stores what was done with
+each dead letter (`dlq.actions`, keyed by DLT partition and offset). The DLT keeps 30 days of
+records, so a dead letter can be replayed long after the failure.
+
+Tune the delays with `RETRY_INITIAL_DELAY_MS`, `RETRY_MULTIPLIER` and `RETRY_MAX_DELAY_MS`
+(defaults 1000, 10, 60000) before `make apps`.
+
+**Compared with RabbitMQ:**
+
+| | Kafka (this demo) | RabbitMQ |
+| --- | --- | --- |
+| Duplicates | At-least-once; consumer deduplicates by `eventId` | Same: at-least-once, same dedup table |
+| Retry with delay | Retry topics, built by Spring Kafka | `nack` + requeue retries at once; a delay needs a TTL queue that dead-letters back, or the delayed-message plugin |
+| Dead letters | No broker feature: the consumer publishes to a `-dlt` topic | Built in: `x-dead-letter-exchange`, with an `x-death` header counting attempts |
+| After the failure | DLT is a log: browse by offset, replay any time within retention | DLQ is a queue: a message is gone once consumed, so inspect with care |
+| Ordering | Retry topics let newer events overtake the failed one | Requeue does the same; a single consumer with blocking retry keeps order |
+
 ## Topics
 
 Defined once in [`docker/kafka/topics.csv`](docker/kafka/topics.csv) and mirrored as constants in
@@ -186,7 +226,8 @@ the build if the two drift apart.
 | `payments.processed.v1` | 6 | 7 days | Joined with orders in Kafka Streams |
 | `customers.v1` | 6 | compacted | Latest state per customer, read as a KTable |
 | `order-stats.v1` | 6 | 1 day | Kafka Streams output |
-| `orders.placed.v1-dlt` | 6 | 30 days | Dead-letter topic, replayable |
+| `orders.placed.v1-retry-0`, `-1`, `-2` | 6 | 7 days | Retry topics: attempts 2, 3 and 4 of a failed event |
+| `orders.placed.v1-dlt` | 6 | 30 days | Dead-letter topic, replayable through `dlq-admin` |
 | `clickstream.v1` | 12 | 1 hour | Load for the parallelism scenario |
 | `retention-demo.v1` | 1 | 2 minutes | Watch old segments get deleted |
 
@@ -217,7 +258,7 @@ subject `orders.placed.v1-value`. Kafka UI decodes the values through the regist
 ./mvnw verify
 ```
 
-Integration tests start Kafka and Apicurio with Testcontainers, so Docker must be running.
+Integration tests start Kafka, Apicurio and Postgres with Testcontainers, so Docker must be running.
 
 Runs, in order: Error Prone at compile time, unit and integration tests, Spotless (google-java-format, AOSP
 style), Checkstyle, SpotBugs, and JaCoCo (90% line coverage on hand-written code; generated Avro
@@ -244,9 +285,10 @@ kafka-demo/
 ├── common-kafka/           Partition assignment tracking and consumer stats endpoint
 ├── test-support/           Testcontainers Kafka and Apicurio for integration tests
 ├── order-service/          Producer: REST to OrderPlaced
-├── inventory-service/      Consumer group "inventory"
+├── inventory-service/      Consumer group "inventory": dedup table, retry topics, DLT
 ├── notification-service/   Consumer group "notification", deliberately slow
 ├── analytics-service/      Consumer group "analytics": Postgres read model and replay
+├── dlq-admin/              Browse, replay and discard dead letters
 ├── config/                 Checkstyle and SpotBugs rules
 ├── docker/
 │   ├── kafka/              topics.csv and the topic-init script
@@ -268,8 +310,8 @@ kafka-demo/
 | M0 Foundations | Cluster, registry, UI, topics, schemas, build | `make up` and `./mvnw verify` pass |
 | M1 Pub/Sub and consumer groups | `order-service`, `inventory-service`, `notification-service` | Scenarios 1 and 4 pass |
 | M2 Partitions and replay | Parallelism and ordering checks, `analytics-service` replay, Grafana lag dashboard | Scenarios 2 and 3 pass |
-| M3 Reliability | Retry topics, dedup table, DLT and `dlq-admin` | Reliability tests pass |
-| M4 Streams and Connect | `streams-app`, JDBC and Elasticsearch sinks | Scenario 5 passes |
+| M3 Reliability | Retry topics, dedup table, DLT and `dlq-admin` | Scenario 5 and reliability tests pass |
+| M4 Streams and Connect | `streams-app`, JDBC and Elasticsearch sinks | Scenario 6 passes |
 | M5 RabbitMQ comparison | `rabbit-compare`, demo script | Full demo runs end to end |
 
 ## License

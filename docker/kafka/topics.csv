@@ -1,10 +1,14 @@
 # name,partitions,configs (key=value pairs separated by ';')
 # Replication factor is 3 for every topic (one replica per broker), min.insync.replicas=2.
-# Retry topics (orders.placed.v1-retry-*) are created by Spring Kafka's @RetryableTopic in M3.
+# Retry topics: inventory's @RetryableTopic would create them too, but listing them here keeps
+# every topic, its partitions and retention in one place.
 orders.placed.v1,6,retention.ms=604800000
 payments.processed.v1,6,retention.ms=604800000
 customers.v1,6,cleanup.policy=compact;min.cleanable.dirty.ratio=0.1;segment.ms=60000
 order-stats.v1,6,retention.ms=86400000
+orders.placed.v1-retry-0,6,retention.ms=604800000
+orders.placed.v1-retry-1,6,retention.ms=604800000
+orders.placed.v1-retry-2,6,retention.ms=604800000
 orders.placed.v1-dlt,6,retention.ms=2592000000
 clickstream.v1,12,retention.ms=3600000
 retention-demo.v1,1,retention.ms=120000;segment.ms=30000

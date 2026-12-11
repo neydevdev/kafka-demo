@@ -7,11 +7,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.kafkademo.order.dto.CreateOrderRequest;
+import dev.kafkademo.order.dto.DuplicateOrderRequest;
+import dev.kafkademo.order.dto.DuplicatesSentResponse;
 import dev.kafkademo.order.dto.GenerateOrdersRequest;
 import dev.kafkademo.order.dto.GenerateOrdersResponse;
+import dev.kafkademo.order.dto.MalformedEventRequest;
+import dev.kafkademo.order.dto.MalformedSentResponse;
 import dev.kafkademo.order.dto.OrderAcceptedResponse;
 import dev.kafkademo.order.exception.EventPublishException;
 import dev.kafkademo.order.service.OrderService;
+import java.util.List;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -126,5 +131,45 @@ class OrderControllerTest {
                                 .content("{\"count\": 0, \"customers\": 3}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.count").exists());
+    }
+
+    @Test
+    void duplicatesAreAccepted() throws Exception {
+        when(orderService.publishDuplicates(any(DuplicateOrderRequest.class)))
+                .thenReturn(
+                        new DuplicatesSentResponse(
+                                "ord-1", "evt-1", "cust-1", 2, List.of(10L, 11L, 12L)));
+
+        mockMvc.perform(
+                        post("/api/v1/orders/duplicates")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"copies\": 3, \"order\": " + VALID_ORDER + "}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.eventId").value("evt-1"))
+                .andExpect(jsonPath("$.offsets.length()").value(3));
+    }
+
+    @Test
+    void duplicatesNeedAtLeastTwoCopies() throws Exception {
+        mockMvc.perform(
+                        post("/api/v1/orders/duplicates")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"copies\": 1, \"order\": " + VALID_ORDER + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.copies").exists());
+    }
+
+    @Test
+    void malformedRecordIsAccepted() throws Exception {
+        when(orderService.publishMalformed(any(MalformedEventRequest.class)))
+                .thenReturn(new MalformedSentResponse("cust-1", "orders.placed.v1", 4, 7));
+
+        mockMvc.perform(
+                        post("/api/v1/orders/malformed")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"customerId\": \"cust-1\"}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.partition").value(4))
+                .andExpect(jsonPath("$.offset").value(7));
     }
 }

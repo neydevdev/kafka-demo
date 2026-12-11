@@ -27,6 +27,7 @@
     <module>inventory-service</module>
     <module>notification-service</module>
     <module>analytics-service</module>
+    <module>dlq-admin</module>
   </modules>
 
   <properties>

@@ -36,6 +36,8 @@ note "A partition is owned by one member of the group, so members beyond the par
 
 step "Group membership as the broker sees it"
 kafka kafka-consumer-groups.sh --describe --group inventory --members
+note "Each replica has 5 members in the group: one per topic it reads (orders.placed.v1, the 3 retry"
+note "topics and the dead-letter topic, added in scenario 5). The stats above count only orders.placed.v1."
 
 step "Back to 1 replica"
 docker compose --profile apps up -d --wait --no-recreate --scale inventory-service=1 inventory-service >/dev/null 2>&1

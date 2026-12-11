@@ -4,6 +4,16 @@ server:
 spring:
   application:
     name: inventory-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/kafkademo}
+    username: ${DB_USERNAME:kafkademo}
+    password: ${DB_PASSWORD:kafkademo}
+    hikari:
+      # Scenario 4 runs up to 8 replicas against one Postgres.
+      maximum-pool-size: ${DB_POOL_SIZE:4}
+  flyway:
+    schemas: inventory
+    default-schema: inventory
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
     consumer:
@@ -22,12 +32,29 @@ spring:
         # consumer = the broker-driven rebalance protocol (KIP-848, default since Kafka 4.0).
         # classic = the older client-driven protocol, kept for comparison in scenario 4.
         group.protocol: ${GROUP_PROTOCOL:consumer}
+    producer:
+      # Used only to forward failed events to the retry topics and the dead-letter topic.
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        apicurio.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+        apicurio.registry.auto-register: true
 
 app:
   consumer:
     # Listener threads in this instance. Each thread is a separate group member.
     concurrency: ${CONSUMER_CONCURRENCY:1}
     instance-id: ${HOSTNAME:local}
+  retry:
+    # 1 delivery + 3 retries: after 1 s, 10 s and 60 s, each on its own retry topic.
+    attempts: ${RETRY_ATTEMPTS:4}
+    initial-delay-ms: ${RETRY_INITIAL_DELAY_MS:1000}
+    multiplier: ${RETRY_MULTIPLIER:10}
+    max-delay-ms: ${RETRY_MAX_DELAY_MS:60000}
+  inventory:
+    # Orders with more units than this on one line are rejected: not worth retrying.
+    max-units-per-line: 100
 
 management:
   endpoints:
