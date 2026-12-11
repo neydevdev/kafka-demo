@@ -12,10 +12,10 @@ RabbitMQ where the difference is worth seeing:
 Plus the reliability patterns every real consumer needs: retries, duplicate events and
 dead-letter handling.
 
-> Status: **M4, Streams and Connect.** Scenarios 1 to 6 run end to end: pub/sub, parallelism,
-> replay, consumer groups, reliability, and stream processing with Kafka Streams plus integration
-> with Kafka Connect (Postgres and OpenSearch). The runnable RabbitMQ side (M5) comes next (see
-> [Roadmap](#roadmap)).
+> Status: **M5, complete.** Scenarios 1 to 6 run end to end: pub/sub, parallelism, replay,
+> consumer groups, reliability, and stream processing with Kafka Streams plus integration with
+> Kafka Connect (Postgres and OpenSearch). Scenario 7 runs the same workloads on Kafka and RabbitMQ
+> and prints the results side by side. `make demo` runs all seven (see [Roadmap](#roadmap)).
 
 ## Requirements
 
@@ -23,7 +23,7 @@ dead-letter handling.
 | --- | --- |
 | Docker with Compose v2 | 24+ |
 | JDK | 25 |
-| Free RAM for the core stack | about 4 GB (about 6 GB with `make apps` and `make connect`) |
+| Free RAM for the core stack | about 4 GB (about 6 GB with `make apps` and `make connect`, plus about 0.5 GB for `make compare`) |
 
 Maven is not needed: use the wrapper `./mvnw`.
 
@@ -56,6 +56,7 @@ Then start the services and run the scenarios:
 ```bash
 make apps        # build jars and images, start the 7 services (needs JDK 25)
 make connect     # Kafka Connect and OpenSearch, registers the two sink connectors
+make compare     # RabbitMQ and rabbit-compare, for scenario 7
 make observe     # optional: Grafana lag dashboard on http://localhost:3000
 make scenario-1  # pub/sub
 make scenario-2  # partitions and parallelism
@@ -63,7 +64,11 @@ make scenario-3  # persistence and replay
 make scenario-4  # consumer groups
 make scenario-5  # duplicates, retries, dead letters
 make scenario-6  # Kafka Streams joins and windows, Kafka Connect sinks
+make scenario-7  # the same workloads on Kafka and RabbitMQ, side by side
 ```
+
+Or all at once on a fresh stack: `make reset demo` starts everything and runs scenarios 1 to 7
+(about 10 minutes, most of it scenario 5 waiting out its 60 s retry).
 
 Stop with `make down` (keeps data) or `make reset` (deletes topics, offsets, schemas and tables).
 Run `make help` for every target.
@@ -99,6 +104,13 @@ Integration (profile `connect`, `make connect`):
 | --- | --- | --- |
 | `kafka-connect` | http://localhost:8083 | Kafka Connect worker (distributed mode) built from `apache/kafka` plus plugins from Maven Central: Debezium JDBC sink, Apache Camel OpenSearch sink, Apicurio Avro converter. Also visible in Kafka UI. |
 | `opensearch` | http://localhost:9200 | Search index `orders`, no login (local demo only) |
+
+RabbitMQ comparison (profile `compare`, `make compare`):
+
+| Service | URL | Notes |
+| --- | --- | --- |
+| `rabbitmq` | http://localhost:15672 (guest / guest), AMQP on 5672 | `rabbitmq:4.2-management`. Queues and exchanges named `compare.*` |
+| `rabbit-compare` | http://localhost:8092 | Runs each experiment on both brokers and returns both results: `POST /api/v1/compare/pubsub`, `/ordering`, `/replay`, `/retry` |
 
 Observability (profile `observe`, `make observe`):
 
@@ -288,6 +300,46 @@ curl 'localhost:8091/api/v1/streams/country-stats?minutes=10'
 | Copy data to databases and search | Kafka Connect: configure a sink, no code | Shovel and Federation move messages between brokers only; sinks are consumers you write, or Apache Camel |
 | Add a new sink later | Starts from offset 0 and reads everything still retained | A new queue only gets what arrives after it is bound |
 
+### 7. Kafka and RabbitMQ side by side (`make scenario-7`)
+
+Scenarios 1 to 6 describe the RabbitMQ difference; this one measures it. `rabbit-compare` sends the
+same messages to both brokers, consumes them the idiomatic way on each, and reports both results.
+Kafka readers note the end offsets before and after publishing and read exactly that range, so
+earlier runs never leak into a result. A typical run (about 20 seconds):
+
+| Experiment | Kafka | RabbitMQ |
+| --- | --- | --- |
+| Pub/sub: 500 messages, 3 subscribers | 500 each | 500 each (fanout exchange, one queue per subscriber) |
+| A 4th subscriber joins after publishing | reads all 500 from its chosen offset | gets 0: its queue did not exist at publish time |
+| Per-key order: 10 keys x 50 events, 6 consumers | 0 out of order, 4 of 6 consumers busy (4 partitions) | competing consumers: about 280 out of order, all 10 keys affected; single active consumer: 0 out of order, 1 of 6 busy, slowest |
+| Replay: 1,000 messages read twice | 1,000 then 1,000 | classic queue: 1,000 then 0; stream queue: 1,000 then 1,000 |
+| One message that always fails, 4 attempts | retry topics and DLT (scenario 5) | DLX plus a TTL wait queue retries after 1 s each time, then the listener parks it |
+
+What each one shows:
+
+- **Late subscriber.** A Kafka topic is a log that readers move through; a RabbitMQ exchange
+  routes each message to the queues bound at that moment and keeps nothing itself.
+- **Order versus parallelism.** Kafka gets both by splitting keys across partitions, and caps
+  parallelism at the partition count. RabbitMQ competing consumers have no cap but no per-key
+  order; single active consumer (or the consistent-hash exchange plugin, not shown) brings order
+  back at the cost of parallelism or extra setup.
+- **Replay.** Consuming from a classic queue deletes; consuming from a topic does not. RabbitMQ
+  Streams are the RabbitMQ answer, read here over AMQP with `x-stream-offset` set to a timestamp.
+- **Delayed retry.** Neither broker blocks the messages behind a failing one. RabbitMQ builds it
+  from broker primitives and the `x-death` header; Spring for Apache Kafka builds retry and
+  dead-letter topics from one annotation.
+
+Try one experiment with your own numbers:
+
+```bash
+curl -s -X POST localhost:8092/api/v1/compare/ordering -H 'Content-Type: application/json' \
+  -d '{"keys": 3, "messagesPerKey": 100, "consumers": 8}'
+```
+
+Limits: 1 to 10,000 messages, 1 to 5 subscribers, 1 to 100 keys, 1 to 8 consumers, 2 to 6 retry
+attempts. Out-of-range values return 400 `VALIDATION_FAILURE`; a side that does not finish within
+30 s returns 504 `EXPERIMENT_TIMEOUT`; an unreachable broker returns 503 `BROKER_UNAVAILABLE`.
+
 ## Topics
 
 Defined once in [`docker/kafka/topics.csv`](docker/kafka/topics.csv) and mirrored as constants in
@@ -306,6 +358,11 @@ the build if the two drift apart.
 | `orders.placed.v1-dlt` | 6 | 30 days | Dead-letter topic, replayable through `dlq-admin` |
 | `clickstream.v1` | 12 | 1 hour | Load for the parallelism scenario |
 | `retention-demo.v1` | 1 | 2 minutes | Watch old segments get deleted |
+| `compare.pubsub.v1`, `compare.replay.v1` | 3 | 1 hour | Kafka side of scenario 7 |
+| `compare.ordering.v1` | 4 | 1 hour | Kafka side of scenario 7; 4 partitions so that 6 consumers leave 2 idle |
+
+On a stack started before M5, run `make up` again: `topic-init` creates the missing topics and
+leaves existing ones alone.
 
 Kafka Streams creates its own internal topics, prefixed `order-enrichment-` (repartition and
 changelog). Kafka Connect keeps its state in `_connect-configs`, `_connect-offsets` and
@@ -340,7 +397,7 @@ subject `orders.placed.v1-value`. Kafka UI decodes the values through the regist
 ./mvnw verify
 ```
 
-Integration tests start Kafka, Apicurio and Postgres with Testcontainers, so Docker must be running.
+Integration tests start Kafka, Apicurio, Postgres and RabbitMQ with Testcontainers, so Docker must be running.
 
 Runs, in order: Error Prone at compile time, unit and integration tests, Spotless (google-java-format, AOSP
 style), Checkstyle, SpotBugs, and JaCoCo (90% line coverage on hand-written code; generated Avro
@@ -365,7 +422,7 @@ chmod +x .git/hooks/pre-commit
 kafka-demo/
 ├── common-events/          Avro schemas, generated classes, topic names
 ├── common-kafka/           Partition assignment tracking and consumer stats endpoint
-├── test-support/           Testcontainers Kafka and Apicurio for integration tests
+├── test-support/           Testcontainers Kafka, Apicurio, Postgres and RabbitMQ for tests
 ├── order-service/          Producer: REST to OrderPlaced
 ├── inventory-service/      Consumer group "inventory": dedup table, retry topics, DLT
 ├── notification-service/   Consumer group "notification", deliberately slow
@@ -373,6 +430,7 @@ kafka-demo/
 ├── dlq-admin/              Browse, replay and discard dead letters
 ├── payment-service/        Consumer group "payment": publishes PaymentProcessed
 ├── streams-app/            Kafka Streams: joins, windowed aggregation, interactive queries
+├── rabbit-compare/         Same workload on Kafka and RabbitMQ, results side by side
 ├── kafka-connect/          Collects the Connect plugins from Maven Central into target/plugins
 ├── config/                 Checkstyle and SpotBugs rules
 ├── docker/
@@ -398,7 +456,7 @@ kafka-demo/
 | M2 Partitions and replay | Parallelism and ordering checks, `analytics-service` replay, Grafana lag dashboard | Scenarios 2 and 3 pass |
 | M3 Reliability | Retry topics, dedup table, DLT and `dlq-admin` | Scenario 5 and reliability tests pass |
 | M4 Streams and Connect | `streams-app`, `payment-service`, JDBC sink to Postgres and OpenSearch sink | Scenario 6 passes |
-| M5 RabbitMQ comparison | `rabbit-compare`, demo script | Full demo runs end to end |
+| M5 RabbitMQ comparison | `rabbit-compare`, scenario 7, `make demo` | Scenario 7 passes and `make demo` runs end to end |
 
 ## License
 

@@ -7,7 +7,7 @@ BOOT    := kafka-1:19092,kafka-2:19092,kafka-3:19092
 TOPIC   ?= orders.placed.v1
 
 .DEFAULT_GOAL := help
-.PHONY: help up down reset ps logs topics describe groups smoke build verify apps apps-down observe scenario-1 scenario-2 scenario-3 scenario-4 scenario-5 scenario-6 connect connect-down
+.PHONY: help up down reset ps logs topics describe groups smoke build verify apps apps-down observe scenario-1 scenario-2 scenario-3 scenario-4 scenario-5 scenario-6 scenario-7 connect connect-down compare compare-down demo
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -17,10 +17,10 @@ up: ## Start the core stack and create topics
 	$(COMPOSE) run --rm topic-init
 
 down: ## Stop containers, keep data
-	$(COMPOSE) --profile apps --profile connect --profile observe down
+	$(COMPOSE) --profile apps --profile connect --profile compare --profile observe down
 
 reset: ## Stop containers and delete all data (topics, offsets, schemas, tables)
-	$(COMPOSE) --profile apps --profile connect --profile observe down --volumes --remove-orphans
+	$(COMPOSE) --profile apps --profile connect --profile compare --profile observe down --volumes --remove-orphans
 
 ps: ## Show container status
 	$(COMPOSE) ps -a
@@ -61,6 +61,13 @@ connect: ## Start Kafka Connect and OpenSearch, register the Postgres and OpenSe
 connect-down: ## Stop Kafka Connect and OpenSearch
 	$(COMPOSE) --profile connect rm -sf kafka-connect opensearch
 
+compare: ## Start RabbitMQ and rabbit-compare (http://localhost:15672, guest / guest)
+	./mvnw -B -ntp -q -pl rabbit-compare -am package -DskipTests
+	$(COMPOSE) --profile compare up -d --build --wait rabbitmq rabbit-compare
+
+compare-down: ## Stop RabbitMQ and rabbit-compare
+	$(COMPOSE) --profile compare rm -sf rabbit-compare rabbitmq
+
 observe: ## Start kafka-exporter, Prometheus and Grafana (http://localhost:3000)
 	$(COMPOSE) --profile observe up -d kafka-exporter prometheus grafana
 
@@ -81,6 +88,12 @@ scenario-5: ## Reliability: duplicates, retry topics, poison pills, dead letters
 
 scenario-6: ## Streams and Connect: joins, windowed totals, sinks to Postgres and OpenSearch
 	./scripts/scenario-6-streams-connect.sh
+
+scenario-7: ## RabbitMQ comparison: pub/sub, per-key order, replay, retry and dead letters
+	./scripts/scenario-7-rabbit-compare.sh
+
+demo: up apps connect compare ## Start everything and run scenarios 1 to 7 in order
+	@for n in 1 2 3 4 5 6 7; do $(MAKE) --no-print-directory scenario-$$n || exit 1; done
 
 build: ## Compile and package all modules, skipping tests
 	./mvnw -B -ntp package -DskipTests

@@ -1,0 +1,35 @@
+server:
+  port: ${SERVER_PORT:8092}
+
+spring:
+  application:
+    name: rabbit-compare
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+
+app:
+  compare:
+    # How long one side of an experiment may take to receive what it expects.
+    receive-timeout: ${COMPARE_RECEIVE_TIMEOUT:30s}
+    # How long to wait before concluding that "nothing more arrives" (late subscriber, second pass).
+    quiet-period: ${COMPARE_QUIET_PERIOD:2s}
+    # Upper bound of the random work each consumer does per message in the ordering experiment.
+    max-processing-jitter: ${COMPARE_MAX_JITTER:4ms}
+    # RabbitMQ retry loop: how long a rejected message waits in the TTL queue before it comes back.
+    retry-delay: ${COMPARE_RETRY_DELAY:1s}
+
+logging:
+  level:
+    # The retry experiment fails on purpose; without this every attempt logs a stack trace.
+    org.springframework.amqp.rabbit.listener.ConditionalRejectingErrorHandler: ERROR
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

@@ -30,6 +30,7 @@
     <module>dlq-admin</module>
     <module>payment-service</module>
     <module>streams-app</module>
+    <module>rabbit-compare</module>
     <module>kafka-connect</module>
   </modules>
 

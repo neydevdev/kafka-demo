@@ -14,3 +14,6 @@ orders.placed.v1-retry-2,6,retention.ms=604800000
 orders.placed.v1-dlt,6,retention.ms=2592000000
 clickstream.v1,12,retention.ms=3600000
 retention-demo.v1,1,retention.ms=120000;segment.ms=30000
+compare.pubsub.v1,3,retention.ms=3600000
+compare.ordering.v1,4,retention.ms=3600000
+compare.replay.v1,3,retention.ms=3600000
