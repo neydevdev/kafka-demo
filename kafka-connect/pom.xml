@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>dev.kafkademo</groupId>
+    <artifactId>kafka-demo</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>kafka-connect</artifactId>
+  <packaging>pom</packaging>
+  <name>kafka-connect</name>
+  <description>
+    Collects the Kafka Connect plugins into target/plugins, one folder per plugin, for the
+    Connect worker image. Everything comes from Maven Central, so the build needs no other source.
+  </description>
+
+  <properties>
+    <debezium-jdbc.version>3.7.1.Final</debezium-jdbc.version>
+    <camel-kafka-connector.version>4.22.0</camel-kafka-connector.version>
+    <plugins.dir>${project.build.directory}/plugins</plugins.dir>
+  </properties>
+
+  <dependencies>
+    <!-- Avro converter that reads schemas from Apicurio Registry -->
+    <dependency>
+      <groupId>io.apicurio</groupId>
+      <artifactId>apicurio-registry-utils-converter</artifactId>
+      <version>${apicurio.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>converter</id>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${plugins.dir}/apicurio-converter</outputDirectory>
+              <includeScope>runtime</includeScope>
+              <!-- The worker already ships these; a second copy causes class conflicts -->
+              <excludeGroupIds>org.apache.kafka,org.slf4j</excludeGroupIds>
+            </configuration>
+          </execution>
+          <execution>
+            <id>connectors</id>
+            <phase>package</phase>
+            <goals>
+              <goal>unpack</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${plugins.dir}</outputDirectory>
+              <!-- Markers next to the plugins: deleting target/plugins unpacks them again -->
+              <markersDirectory>${plugins.dir}/.markers</markersDirectory>
+              <artifactItems>
+                <artifactItem>
+                  <!-- JDBC sink: upserts records into Postgres tables (Apache 2.0) -->
+                  <groupId>io.debezium</groupId>
+                  <artifactId>debezium-connector-jdbc</artifactId>
+                  <version>${debezium-jdbc.version}</version>
+                  <classifier>plugin</classifier>
+                  <type>tar.gz</type>
+                  <!-- Both connectors bundle Apicurio 2.x, which would shadow the 3.x converter
+                       and call the registry's v2 API, which Apicurio 3 no longer serves -->
+                  <excludes>**/apicurio-*.jar</excludes>
+                </artifactItem>
+                <artifactItem>
+                  <!-- OpenSearch sink: indexes records for full-text search (Apache 2.0) -->
+                  <groupId>org.apache.camel.kafkaconnector</groupId>
+                  <artifactId>camel-opensearch-index-sink-kafka-connector</artifactId>
+                  <version>${camel-kafka-connector.version}</version>
+                  <classifier>package</classifier>
+                  <type>tar.gz</type>
+                  <excludes>**/apicurio-*.jar</excludes>
+                </artifactItem>
+              </artifactItems>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

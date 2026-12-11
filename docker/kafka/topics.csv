@@ -5,7 +5,9 @@
 orders.placed.v1,6,retention.ms=604800000
 payments.processed.v1,6,retention.ms=604800000
 customers.v1,6,cleanup.policy=compact;min.cleanable.dirty.ratio=0.1;segment.ms=60000
+orders.enriched.v1,6,retention.ms=604800000
 order-stats.v1,6,retention.ms=86400000
+orders.enriched.v1-connect-dlt,6,retention.ms=2592000000
 orders.placed.v1-retry-0,6,retention.ms=604800000
 orders.placed.v1-retry-1,6,retention.ms=604800000
 orders.placed.v1-retry-2,6,retention.ms=604800000

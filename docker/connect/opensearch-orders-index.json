@@ -1,0 +1,17 @@
+{
+  "mappings": {
+    "properties": {
+      "orderId": {"type": "keyword"},
+      "customerId": {"type": "keyword"},
+      "customerName": {"type": "text", "fields": {"raw": {"type": "keyword"}}},
+      "country": {"type": "keyword"},
+      "tier": {"type": "keyword"},
+      "itemCount": {"type": "integer"},
+      "totalCents": {"type": "long"},
+      "currency": {"type": "keyword"},
+      "placedAt": {"type": "date", "format": "epoch_millis"},
+      "paymentStatus": {"type": "keyword"},
+      "paidAt": {"type": "date", "format": "epoch_millis"}
+    }
+  }
+}

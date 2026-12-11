@@ -4,8 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.kafkademo.events.AvroTrustedPackages;
 import dev.kafkademo.events.Topics;
+import dev.kafkademo.events.avro.Customer;
+import dev.kafkademo.events.avro.CustomerTier;
 import dev.kafkademo.events.avro.OrderPlaced;
 import dev.kafkademo.order.dto.CreateOrderRequest;
+import dev.kafkademo.order.dto.CustomerPublishedResponse;
 import dev.kafkademo.order.dto.DuplicateOrderRequest;
 import dev.kafkademo.order.dto.DuplicatesSentResponse;
 import dev.kafkademo.order.dto.GenerateOrdersRequest;
@@ -14,6 +17,10 @@ import dev.kafkademo.order.dto.MalformedEventRequest;
 import dev.kafkademo.order.dto.MalformedSentResponse;
 import dev.kafkademo.order.dto.OrderAcceptedResponse;
 import dev.kafkademo.order.dto.OrderItemRequest;
+import dev.kafkademo.order.dto.SeedCustomersRequest;
+import dev.kafkademo.order.dto.SeedCustomersResponse;
+import dev.kafkademo.order.dto.UpdateCustomerRequest;
+import dev.kafkademo.order.service.CustomerService;
 import dev.kafkademo.order.service.OrderService;
 import dev.kafkademo.testsupport.KafkaTestInfrastructure;
 import io.apicurio.registry.serde.avro.AvroKafkaDeserializer;
@@ -45,6 +52,7 @@ import org.springframework.test.context.DynamicPropertySource;
 class OrderPublishingIntegrationTest {
 
     @Autowired private OrderService orderService;
+    @Autowired private CustomerService customerService;
 
     @DynamicPropertySource
     static void kafka(DynamicPropertyRegistry registry) {
@@ -55,6 +63,44 @@ class OrderPublishingIntegrationTest {
     static void createTopic() {
         AvroTrustedPackages.register();
         KafkaTestInfrastructure.createTopic(Topics.ORDERS_PLACED, 6);
+        KafkaTestInfrastructure.createTopic(Topics.CUSTOMERS, 6);
+    }
+
+    @Test
+    void customersAreSeededAndUpdatedOnTheCompactedTopic() {
+        SeedCustomersResponse seeded = customerService.seed(new SeedCustomersRequest(10));
+        CustomerPublishedResponse updated =
+                customerService.update(
+                        "cust-1", new UpdateCustomerRequest("Ana", "PT", CustomerTier.GOLD));
+
+        assertThat(seeded.perCountry()).containsEntry("BR", 2L).containsEntry("JP", 2L);
+        Map<String, Customer> latest = new HashMap<>();
+        Map<String, Object> config = new HashMap<>();
+        config.put(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                KafkaTestInfrastructure.bootstrapServers());
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID());
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, AvroKafkaDeserializer.class);
+        config.put("apicurio.registry.url", KafkaTestInfrastructure.registryUrl());
+        config.put("apicurio.registry.use-specific-avro-reader", true);
+        try (KafkaConsumer<String, Customer> consumer = new KafkaConsumer<>(config)) {
+            consumer.subscribe(List.of(Topics.CUSTOMERS));
+            long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            while (latest.size() < 10 || !"PT".equals(country(latest.get("cust-1")))) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                consumer.poll(Duration.ofMillis(500))
+                        .forEach(record -> latest.put(record.key(), record.value()));
+            }
+        }
+        assertThat(latest.get("cust-1").getTier()).isEqualTo(CustomerTier.GOLD);
+        assertThat(latest.get("cust-2").getCountry()).isEqualTo("US");
+        assertThat(updated.partition()).isBetween(0, 5);
+    }
+
+    private static String country(Customer customer) {
+        return customer == null ? null : customer.getCountry();
     }
 
     @Test

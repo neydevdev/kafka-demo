@@ -1,0 +1,42 @@
+server:
+  port: ${SERVER_PORT:8089}
+
+spring:
+  application:
+    name: payment-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    consumer:
+      # One more independent group on orders.placed.v1: payment gets every order too.
+      group-id: ${CONSUMER_GROUP_ID:payment}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: io.apicurio.registry.serde.avro.AvroKafkaDeserializer
+        apicurio.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+        apicurio.registry.use-specific-avro-reader: true
+        group.protocol: ${GROUP_PROTOCOL:consumer}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.apicurio.registry.serde.avro.AvroKafkaSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        apicurio.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+        apicurio.registry.auto-register: true
+
+app:
+  consumer:
+    concurrency: ${CONSUMER_CONCURRENCY:3}
+  payment:
+    # Simulated time to talk to a payment provider. The Streams join waits up to 5 minutes for it.
+    delay: ${PAYMENT_DELAY:300ms}
+    # Share of orders declined, chosen from the orderId so the same order always gets the same answer.
+    decline-percent: ${PAYMENT_DECLINE_PERCENT:10}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
