@@ -17,6 +17,7 @@ import dev.kafkademo.streams.service.StreamsQueryService;
 import dev.kafkademo.testsupport.KafkaTestInfrastructure;
 import io.apicurio.registry.serde.avro.AvroKafkaDeserializer;
 import io.apicurio.registry.serde.avro.AvroKafkaSerializer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.BeforeAll;
@@ -81,6 +83,9 @@ class StreamsIntegrationTest {
                         .setTier(CustomerTier.STANDARD)
                         .build());
         Thread.sleep(1_000);
+        // Same key, so same partition, read before the real order: a poison pill like the one
+        // scenario 5 sends must be skipped, not stop the application.
+        sendRaw(Topics.ORDERS_PLACED, "cust-it", "not avro".getBytes(StandardCharsets.UTF_8));
         send(
                 Topics.ORDERS_PLACED,
                 "cust-it",
@@ -139,6 +144,20 @@ class StreamsIntegrationTest {
                                             });
                         });
         assertThat(queryService.topology().state()).isEqualTo("RUNNING");
+    }
+
+    private static void sendRaw(String topic, String key, byte[] value) throws Exception {
+        Map<String, Object> config =
+                Map.of(
+                        ProducerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                        KafkaTestInfrastructure.bootstrapServers(),
+                        ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,
+                        StringSerializer.class,
+                        ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG,
+                        ByteArraySerializer.class);
+        try (KafkaProducer<String, byte[]> producer = new KafkaProducer<>(config)) {
+            producer.send(new ProducerRecord<>(topic, key, value)).get(10, TimeUnit.SECONDS);
+        }
     }
 
     private static <T> void send(String topic, String key, T value) throws Exception {
