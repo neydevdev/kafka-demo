@@ -68,7 +68,7 @@ make scenario-7  # the same workloads on Kafka and RabbitMQ, side by side
 ```
 
 Or all at once on a fresh stack: `make reset demo` starts everything and runs scenarios 1 to 7
-(about 10 minutes, most of it scenario 5 waiting out its 60 s retry).
+(about 12 minutes, much of it scenario 5 waiting out its 60 s retry).
 
 Stop with `make down` (keeps data) or `make reset` (deletes topics, offsets, schemas and tables).
 Run `make help` for every target.
