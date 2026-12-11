@@ -113,3 +113,28 @@ PUT http://localhost:8083/connectors/orders-opensearch-sink/resume
 
 ### OpenSearch: declined orders from Portugal
 GET http://localhost:9200/orders/_search?q=country:PT%20AND%20paymentStatus:DECLINED
+
+### RabbitMQ comparison (make compare). Each request runs on both brokers and returns both results.
+### Pub/sub with a late subscriber
+POST http://localhost:8092/api/v1/compare/pubsub
+Content-Type: application/json
+
+{"messages": 500, "subscribers": 3}
+
+### Per-key order: Kafka partitions vs RabbitMQ competing and single active consumers
+POST http://localhost:8092/api/v1/compare/ordering
+Content-Type: application/json
+
+{"keys": 10, "messagesPerKey": 50, "consumers": 6}
+
+### Replay: Kafka topic vs RabbitMQ classic queue vs RabbitMQ stream
+POST http://localhost:8092/api/v1/compare/replay
+Content-Type: application/json
+
+{"messages": 1000}
+
+### Delayed retry and parking with a RabbitMQ dead-letter exchange and TTL queue
+POST http://localhost:8092/api/v1/compare/retry
+Content-Type: application/json
+
+{"maxAttempts": 4}

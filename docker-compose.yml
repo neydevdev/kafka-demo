@@ -3,7 +3,8 @@ name: kafka-demo
 # Core services (no profile) start with `docker compose up -d`.
 # Profile "apps" adds the Spring Boot services; build their jars first (`make build`).
 # Profile "observe" adds kafka-exporter, Prometheus and Grafana (consumer lag dashboard).
-# Later milestones add profiles: integration (Connect, Elasticsearch), compare (RabbitMQ).
+# Profile "connect" adds Kafka Connect and OpenSearch.
+# Profile "compare" adds RabbitMQ and rabbit-compare, which runs the same workload on both brokers.
 
 x-kafka-common: &kafka-common
   image: apache/kafka:${KAFKA_VERSION:-4.4.0}
@@ -303,6 +304,40 @@ services:
 
   # ── Observability (profile: observe) ─────────────────────────────────────────
 
+  # ── RabbitMQ comparison (profile: compare) ──────────────────────────────────
+
+  rabbitmq:
+    image: rabbitmq:${RABBITMQ_VERSION:-4.2-management}
+    profiles: ["compare"]
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # management UI, guest / guest
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
+  rabbit-compare:
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: rabbit-compare } }
+    image: kafka-demo/rabbit-compare
+    profiles: ["compare"]
+    restart: unless-stopped
+    ports:
+      - "8092:8080"
+    environment:
+      <<: *app-env
+      RABBITMQ_HOST: rabbitmq
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
   kafka-exporter:
     image: danielqsj/kafka-exporter:${KAFKA_EXPORTER_VERSION:-latest}
     profiles: ["observe"]
@@ -347,3 +382,4 @@ volumes:
   kafka_3_data:
   postgres_data:
   opensearch_data:
+  rabbitmq_data:

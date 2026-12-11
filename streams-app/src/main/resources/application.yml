@@ -20,6 +20,9 @@ spring:
         # -1 means "use the broker default" (3 in Docker Compose, 1 in Testcontainers).
         replication.factor: -1
         default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+        # A record that is not valid Avro (scenario 5 sends one on purpose) is logged and skipped.
+        # The default handler stops the application, and every later order waits behind it.
+        deserialization.exception.handler: org.apache.kafka.streams.errors.LogAndContinueExceptionHandler
 
 app:
   schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
