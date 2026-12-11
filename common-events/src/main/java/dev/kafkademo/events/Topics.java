@@ -21,7 +21,13 @@ public final class Topics {
     /** Latest customer state, compacted. Read as a KTable by Kafka Streams. */
     public static final String CUSTOMERS = "customers.v1";
 
-    /** Kafka Streams output: revenue and counts per 1-minute window. */
+    /**
+     * Kafka Streams output: each order joined with its customer and payment, keyed by orderId.
+     * Kafka Connect copies it to Postgres and OpenSearch. 6 partitions, 7 days retention.
+     */
+    public static final String ORDERS_ENRICHED = "orders.enriched.v1";
+
+    /** Kafka Streams output: approved orders and revenue per country per 1-minute window. */
     public static final String ORDER_STATS = "order-stats.v1";
 
     /** High-volume topic for the parallelism scenario. 12 partitions, 1 hour retention. */

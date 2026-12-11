@@ -12,9 +12,10 @@ RabbitMQ where the difference is worth seeing:
 Plus the reliability patterns every real consumer needs: retries, duplicate events and
 dead-letter handling.
 
-> Status: **M3, reliability.** Scenarios 1 to 5 run end to end: pub/sub, parallelism, replay,
-> consumer groups, and duplicates, retries and dead letters with `dlq-admin`. Streams and Connect
-> (M4) and the RabbitMQ side (M5) come next (see [Roadmap](#roadmap)).
+> Status: **M4, Streams and Connect.** Scenarios 1 to 6 run end to end: pub/sub, parallelism,
+> replay, consumer groups, reliability, and stream processing with Kafka Streams plus integration
+> with Kafka Connect (Postgres and OpenSearch). The runnable RabbitMQ side (M5) comes next (see
+> [Roadmap](#roadmap)).
 
 ## Requirements
 
@@ -22,7 +23,7 @@ dead-letter handling.
 | --- | --- |
 | Docker with Compose v2 | 24+ |
 | JDK | 25 |
-| Free RAM for the core stack | about 4 GB |
+| Free RAM for the core stack | about 4 GB (about 6 GB with `make apps` and `make connect`) |
 
 Maven is not needed: use the wrapper `./mvnw`.
 
@@ -53,13 +54,15 @@ docker compose run --rm topic-init
 Then start the services and run the scenarios:
 
 ```bash
-make apps        # build jars and images, start the 5 services (needs JDK 25)
+make apps        # build jars and images, start the 7 services (needs JDK 25)
+make connect     # Kafka Connect and OpenSearch, registers the two sink connectors
 make observe     # optional: Grafana lag dashboard on http://localhost:3000
 make scenario-1  # pub/sub
 make scenario-2  # partitions and parallelism
 make scenario-3  # persistence and replay
 make scenario-4  # consumer groups
 make scenario-5  # duplicates, retries, dead letters
+make scenario-6  # Kafka Streams joins and windows, Kafka Connect sinks
 ```
 
 Stop with `make down` (keeps data) or `make reset` (deletes topics, offsets, schemas and tables).
@@ -73,7 +76,7 @@ Run `make help` for every target.
 | `topic-init` | `apache/kafka:4.4.0` | One-shot job that creates the topics in [`docker/kafka/topics.csv`](docker/kafka/topics.csv). |
 | `schema-registry` | `apicurio/apicurio-registry:3.4.0` | Stores Avro schemas, checks compatibility. Apache-licensed; stores data in Postgres. |
 | `kafka-ui` | `kafbat/kafka-ui` | Browse topics, partitions, offsets, messages and consumer group lag. |
-| `postgres` | `postgres:17-alpine` | Read models, the dedup table for idempotent consumers, and later the Kafka Connect JDBC sink target. |
+| `postgres` | `postgres:17-alpine` | Read models, the dedup table for idempotent consumers, and the Kafka Connect JDBC sink target (`reporting` schema). |
 
 Services (profile `apps`, built from this repo):
 
@@ -84,6 +87,18 @@ Services (profile `apps`, built from this repo):
 | `notification-service` | 8120 to 8125, one per replica | `notification` | Sends a fake confirmation, 200 ms each (`NOTIFICATION_DELAY`), so lag builds up in this group only |
 | `analytics-service` | 8088 | `analytics` | Writes every order to a Postgres read model (`analytics.orders`) and rebuilds it with `POST /api/v1/replay` |
 | `dlq-admin` | 8090 | none (reads by offset) | Lists, inspects, replays and discards records in the dead-letter topic: `/api/v1/dead-letters` |
+| `payment-service` | 8089 | `payment` | Charges every order (about 10% declined, decided by `orderId`) and publishes `PaymentProcessed` |
+| `streams-app` | 8091 | `order-enrichment` (Kafka Streams application id) | Joins orders with customers and payments, totals approved revenue per country per minute. `/api/v1/streams/country-stats` reads its state store; `/api/v1/streams/topology` describes the job. |
+
+`order-service` also plays the customer system: `POST /api/v1/customers/seed` and
+`PUT /api/v1/customers/{id}` publish to the compacted topic `customers.v1`.
+
+Integration (profile `connect`, `make connect`):
+
+| Service | URL | Notes |
+| --- | --- | --- |
+| `kafka-connect` | http://localhost:8083 | Kafka Connect worker (distributed mode) built from `apache/kafka` plus plugins from Maven Central: Debezium JDBC sink, Apache Camel OpenSearch sink, Apicurio Avro converter. Also visible in Kafka UI. |
+| `opensearch` | http://localhost:9200 | Search index `orders`, no login (local demo only) |
 
 Observability (profile `observe`, `make observe`):
 
@@ -214,6 +229,65 @@ Tune the delays with `RETRY_INITIAL_DELAY_MS`, `RETRY_MULTIPLIER` and `RETRY_MAX
 | After the failure | DLT is a log: browse by offset, replay any time within retention | DLQ is a queue: a message is gone once consumed, so inspect with care |
 | Ordering | Retry topics let newer events overtake the failed one | Requeue does the same; a single consumer with blocking retry keeps order |
 
+### 6. Stream processing and integration (`make scenario-6`)
+
+Run `make apps` and `make connect` first. About 1.5 minutes.
+
+```
+customers.v1 (KTable) ──┐
+orders.placed.v1 ───────┴─ join by customerId ─ re-key by orderId ─┐
+payments.processed.v1 ─── re-key by orderId ───────────────────────┴─ join, 5 min window
+      ─> orders.enriched.v1 ─┬─> Kafka Connect JDBC sink ──────> Postgres reporting.orders_enriched
+                             ├─> Kafka Connect OpenSearch sink ─> index "orders"
+                             └─> approved only, per country, 1-minute windows ─> order-stats.v1
+                                                                  (+ state store, queried over REST)
+```
+
+1. Seed 20 customers, then send 200 orders from 25 customers. `payment-service` pays each one.
+2. `streams-app` joins each order with its customer (a stream-table join, local because both
+   topics are keyed by `customerId` with 6 partitions), re-keys orders and payments by `orderId`
+   (repartition topics), and joins them within 5 minutes (a stream-stream join). Orders from the 5
+   customers without a record still come through with no country: it is a left join.
+3. Approved revenue per country per minute is read straight from the app's RocksDB state store
+   (interactive queries), no database involved. The script lists the internal topics Kafka Streams
+   created: 3 repartition topics and 4 changelog topics that back up the state stores.
+4. Kafka Connect copies `orders.enriched.v1` to Postgres and OpenSearch with no consumer code,
+   only the JSON configs in [`docker/connect/connectors`](docker/connect/connectors). Both sinks
+   upsert by `orderId`, so a replayed record overwrites instead of duplicating.
+5. Move `cust-1` from BR to PT and place another order: only the new order says PT. Each order is
+   joined with the customer as it was at that moment.
+6. Pause the OpenSearch sink and send 50 more orders: Postgres keeps up, OpenSearch waits at its
+   offset. Resume, and it catches up. Each connector is its own consumer group.
+
+`streams-app` runs with `processing.guarantee=exactly_once_v2`: reading, writing and committing
+offsets happen in one transaction, so a crash does not duplicate output. Consumers of its output
+use `isolation.level=read_committed`. Set `PROCESSING_GUARANTEE=at_least_once` to compare.
+
+Bad records in a sink go to `orders.enriched.v1-connect-dlt` (`errors.tolerance=all` with a
+dead-letter topic), the Connect version of scenario 5.
+
+Plugin choices: Confluent's Elasticsearch connector is under the Confluent Community License and
+is not on Maven Central, so the demo indexes into OpenSearch with Apache Camel's connector
+(Apache 2.0). Both connectors bundle an Apicurio 2.x client, which the `kafka-connect` module
+strips so the shared Apicurio 3 converter is used.
+
+Try it yourself:
+
+```bash
+docker compose exec postgres psql -U kafkademo -c 'SELECT country, count(*) FROM reporting.orders_enriched GROUP BY 1'
+curl 'localhost:9200/orders/_search?q=customerName:"Customer 7"&pretty'
+curl 'localhost:8091/api/v1/streams/country-stats?minutes=10'
+```
+
+**Compared with RabbitMQ:**
+
+| | Kafka | RabbitMQ |
+| --- | --- | --- |
+| Joins, windows, aggregations | Kafka Streams library, state in local stores backed by Kafka | Not built in: code it in each consumer, or run Flink or Spark next to the broker |
+| Exactly-once processing | Read, process and write in one transaction (`exactly_once_v2`) | At-least-once plus idempotent consumers |
+| Copy data to databases and search | Kafka Connect: configure a sink, no code | Shovel and Federation move messages between brokers only; sinks are consumers you write, or Apache Camel |
+| Add a new sink later | Starts from offset 0 and reads everything still retained | A new queue only gets what arrives after it is bound |
+
 ## Topics
 
 Defined once in [`docker/kafka/topics.csv`](docker/kafka/topics.csv) and mirrored as constants in
@@ -225,11 +299,17 @@ the build if the two drift apart.
 | `orders.placed.v1` | 6 | 7 days | Main event stream, key = `customerId` |
 | `payments.processed.v1` | 6 | 7 days | Joined with orders in Kafka Streams |
 | `customers.v1` | 6 | compacted | Latest state per customer, read as a KTable |
-| `order-stats.v1` | 6 | 1 day | Kafka Streams output |
+| `orders.enriched.v1` | 6 | 7 days | Kafka Streams output: order + customer + payment; Connect source for Postgres and OpenSearch |
+| `order-stats.v1` | 6 | 1 day | Kafka Streams output: approved orders and revenue per country per minute |
+| `orders.enriched.v1-connect-dlt` | 6 | 30 days | Records the Connect sinks could not write |
 | `orders.placed.v1-retry-0`, `-1`, `-2` | 6 | 7 days | Retry topics: attempts 2, 3 and 4 of a failed event |
 | `orders.placed.v1-dlt` | 6 | 30 days | Dead-letter topic, replayable through `dlq-admin` |
 | `clickstream.v1` | 12 | 1 hour | Load for the parallelism scenario |
 | `retention-demo.v1` | 1 | 2 minutes | Watch old segments get deleted |
+
+Kafka Streams creates its own internal topics, prefixed `order-enrichment-` (repartition and
+changelog). Kafka Connect keeps its state in `_connect-configs`, `_connect-offsets` and
+`_connect-status`.
 
 ## Event schemas
 
@@ -241,6 +321,8 @@ are generated at build time into `dev.kafkademo.events.avro`.
 | `OrderPlaced` | `customerId` | Carries `eventId`, used by consumers to drop duplicates |
 | `PaymentProcessed` | `customerId` | Status `APPROVED` or `DECLINED` |
 | `Customer` | `customerId` | Compacted: only the latest value per key is kept |
+| `EnrichedOrder` | `orderId` | Flat, so a sink can write it as one row or one document |
+| `CountryStats` | `country@windowStart` | One 1-minute window; later updates for the same window replace earlier ones |
 
 `OrderPlacedSchemaTest` shows the schema-evolution rule the registry enforces: adding an optional
 field with a default is backward compatible; adding a required field is not.
@@ -289,9 +371,13 @@ kafka-demo/
 ├── notification-service/   Consumer group "notification", deliberately slow
 ├── analytics-service/      Consumer group "analytics": Postgres read model and replay
 ├── dlq-admin/              Browse, replay and discard dead letters
+├── payment-service/        Consumer group "payment": publishes PaymentProcessed
+├── streams-app/            Kafka Streams: joins, windowed aggregation, interactive queries
+├── kafka-connect/          Collects the Connect plugins from Maven Central into target/plugins
 ├── config/                 Checkstyle and SpotBugs rules
 ├── docker/
 │   ├── kafka/              topics.csv and the topic-init script
+│   ├── connect/            Connect worker image, worker config, connector configs, index mapping
 │   ├── postgres/init/      Creates the registry database on first start
 │   ├── prometheus/         Scrape config
 │   ├── grafana/            Datasource, dashboard provisioning and the lag dashboard
@@ -311,7 +397,7 @@ kafka-demo/
 | M1 Pub/Sub and consumer groups | `order-service`, `inventory-service`, `notification-service` | Scenarios 1 and 4 pass |
 | M2 Partitions and replay | Parallelism and ordering checks, `analytics-service` replay, Grafana lag dashboard | Scenarios 2 and 3 pass |
 | M3 Reliability | Retry topics, dedup table, DLT and `dlq-admin` | Scenario 5 and reliability tests pass |
-| M4 Streams and Connect | `streams-app`, JDBC and Elasticsearch sinks | Scenario 6 passes |
+| M4 Streams and Connect | `streams-app`, `payment-service`, JDBC sink to Postgres and OpenSearch sink | Scenario 6 passes |
 | M5 RabbitMQ comparison | `rabbit-compare`, demo script | Full demo runs end to end |
 
 ## License

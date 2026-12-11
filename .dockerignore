@@ -1,3 +1,5 @@
 # Only the built jars are copied into images.
 **
 !*/target/*.jar
+!kafka-connect/target/plugins/**
+!docker/connect/connect-distributed.properties

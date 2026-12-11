@@ -1,0 +1,20 @@
+{
+  "connector.class": "io.debezium.connector.jdbc.JdbcSinkConnector",
+  "tasks.max": "3",
+  "topics": "orders.enriched.v1",
+  "connection.url": "jdbc:postgresql://postgres:5432/kafkademo",
+  "connection.username": "kafkademo",
+  "connection.password": "kafkademo",
+  "collection.name.format": "reporting.orders_enriched",
+  "insert.mode": "upsert",
+  "primary.key.mode": "record_value",
+  "primary.key.fields": "orderId",
+  "schema.evolution": "basic",
+  "use.time.zone": "UTC",
+  "errors.tolerance": "all",
+  "errors.log.enable": "true",
+  "errors.deadletterqueue.topic.name": "orders.enriched.v1-connect-dlt",
+  "errors.deadletterqueue.topic.replication.factor": "3",
+  "errors.deadletterqueue.context.headers.enable": "true",
+  "consumer.override.isolation.level": "read_committed"
+}

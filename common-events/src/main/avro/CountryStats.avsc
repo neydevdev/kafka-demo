@@ -1,0 +1,13 @@
+{
+  "type": "record",
+  "name": "CountryStats",
+  "namespace": "dev.kafkademo.events.avro",
+  "doc": "Approved orders and revenue for one country in one 1-minute window. Kafka Streams output on order-stats.v1, keyed by country@windowStart. A window is updated as late orders arrive, so the latest record per key wins.",
+  "fields": [
+    {"name": "country", "type": "string"},
+    {"name": "windowStart", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "windowEnd", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "orders", "type": "long"},
+    {"name": "revenueCents", "type": "long"}
+  ]
+}

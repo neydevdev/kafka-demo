@@ -1,0 +1,31 @@
+server:
+  port: ${SERVER_PORT:8091}
+
+spring:
+  application:
+    name: streams-app
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    streams:
+      # The application id is the consumer group id and the prefix of every internal topic
+      # (repartition and changelog topics). Instances with the same id share the partitions.
+      application-id: ${STREAMS_APPLICATION_ID:order-enrichment}
+      state-dir: ${STREAMS_STATE_DIR:/tmp/kafka-streams}
+      properties:
+        # Read, process, write and commit offsets in one Kafka transaction: no duplicates in the
+        # output topics even after a crash. at_least_once is faster but can repeat output.
+        processing.guarantee: ${PROCESSING_GUARANTEE:exactly_once_v2}
+        # Emit results every second; the default 30 s (100 ms with exactly_once) is tuned for throughput.
+        commit.interval.ms: 1000
+        # -1 means "use the broker default" (3 in Docker Compose, 1 in Testcontainers).
+        replication.factor: -1
+        default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+
+app:
+  schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081/apis/registry/v3}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

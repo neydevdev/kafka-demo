@@ -126,6 +126,9 @@ services:
       KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8080/apis/ccompat/v7
       # Decode Avro values through the registry by default instead of showing raw bytes.
       KAFKA_CLUSTERS_0_DEFAULTVALUESERDE: SchemaRegistry
+      # Shows connectors and their tasks once `make connect` has started the worker.
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: kafka-connect
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://kafka-connect:8083
       DYNAMIC_CONFIG_ENABLED: "true"
     depends_on:
       kafka-1: { condition: service_healthy }
@@ -235,6 +238,69 @@ services:
       schema-registry: { condition: service_started }
       postgres: { condition: service_healthy }
 
+  payment-service:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: payment-service } }
+    image: kafka-demo/payment-service
+    ports:
+      - "8089:8080"
+    environment:
+      <<: *app-env
+      PAYMENT_DELAY: ${PAYMENT_DELAY:-300ms}
+      PAYMENT_DECLINE_PERCENT: ${PAYMENT_DECLINE_PERCENT:-10}
+
+  streams-app:
+    <<: *app-common
+    build: { context: ., dockerfile: docker/service.Dockerfile, args: { MODULE: streams-app } }
+    image: kafka-demo/streams-app
+    ports:
+      - "8091:8080"
+    environment:
+      <<: *app-env
+      PROCESSING_GUARANTEE: ${PROCESSING_GUARANTEE:-exactly_once_v2}
+      # Local RocksDB state. Lost with the container and rebuilt from the changelog topics.
+      STREAMS_STATE_DIR: /tmp/kafka-streams
+
+  # ── Integration (profile: connect) ───────────────────────────────────────────
+
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-3.3.0}
+    profiles: ["connect"]
+    restart: unless-stopped
+    ports:
+      - "9200:9200"
+    environment:
+      cluster.name: kafka-demo
+      discovery.type: single-node
+      # Local demo only: no TLS, no login.
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  kafka-connect:
+    build: { context: ., dockerfile: docker/connect/Dockerfile }
+    image: kafka-demo/kafka-connect
+    profiles: ["connect"]
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx768m
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      schema-registry: { condition: service_started }
+      postgres: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+
   # ── Observability (profile: observe) ─────────────────────────────────────────
 
   kafka-exporter:
@@ -280,3 +346,4 @@ volumes:
   kafka_2_data:
   kafka_3_data:
   postgres_data:
+  opensearch_data:

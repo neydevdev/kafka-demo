@@ -80,3 +80,36 @@ POST http://localhost:8090/api/v1/dead-letters/0/0/replay
 
 ### Discard a dead letter
 POST http://localhost:8090/api/v1/dead-letters/0/0/discard
+
+### Streams and Connect: publish customers cust-1 to cust-20 to the compacted topic
+POST http://localhost:8085/api/v1/customers/seed
+Content-Type: application/json
+
+{"count": 20}
+
+### Change one customer (later orders are joined with the new state)
+PUT http://localhost:8085/api/v1/customers/cust-1
+Content-Type: application/json
+
+{"name": "Customer 1", "country": "PT", "tier": "GOLD"}
+
+### Payments published by payment-service
+GET http://localhost:8089/api/v1/payments/summary
+
+### Approved revenue per country per minute, read from the Kafka Streams state store
+GET http://localhost:8091/api/v1/streams/country-stats?minutes=10
+
+### The Kafka Streams topology: processors, state stores, internal topics
+GET http://localhost:8091/api/v1/streams/topology
+
+### Kafka Connect: connectors and task states
+GET http://localhost:8083/connectors?expand=status
+
+### Pause and resume a sink
+PUT http://localhost:8083/connectors/orders-opensearch-sink/pause
+
+###
+PUT http://localhost:8083/connectors/orders-opensearch-sink/resume
+
+### OpenSearch: declined orders from Portugal
+GET http://localhost:9200/orders/_search?q=country:PT%20AND%20paymentStatus:DECLINED

@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "EnrichedOrder",
+  "namespace": "dev.kafkademo.events.avro",
+  "doc": "An order joined with its customer and its payment by Kafka Streams. Published to orders.enriched.v1, keyed by orderId. Flat on purpose: Kafka Connect sinks write it as one table row or one search document.",
+  "fields": [
+    {"name": "orderId", "type": "string"},
+    {"name": "customerId", "type": "string"},
+    {"name": "customerName", "type": ["null", "string"], "default": null, "doc": "Null when customers.v1 has no entry yet"},
+    {"name": "country", "type": ["null", "string"], "default": null},
+    {"name": "tier", "type": ["null", "string"], "default": null},
+    {"name": "itemCount", "type": "int"},
+    {"name": "totalCents", "type": "long"},
+    {"name": "currency", "type": "string", "default": "USD"},
+    {"name": "placedAt", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "paymentStatus", "type": ["null", "string"], "default": null, "doc": "APPROVED or DECLINED; null until the payment is joined"},
+    {"name": "paidAt", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null}
+  ]
+}

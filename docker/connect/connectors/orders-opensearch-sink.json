@@ -1,0 +1,22 @@
+{
+  "connector.class": "org.apache.camel.kafkaconnector.opensearchindexsink.CamelOpensearchindexsinkSinkConnector",
+  "tasks.max": "1",
+  "topics": "orders.enriched.v1",
+  "camel.kamelet.opensearch-index-sink.clusterName": "kafka-demo",
+  "camel.kamelet.opensearch-index-sink.hostAddresses": "opensearch:9200",
+  "camel.kamelet.opensearch-index-sink.indexName": "orders",
+  "transforms": "documentId,toJson",
+  "transforms.documentId.type": "org.apache.kafka.connect.transforms.HeaderFrom$Value",
+  "transforms.documentId.fields": "orderId",
+  "transforms.documentId.headers": "CamelHeader.indexId",
+  "transforms.documentId.operation": "copy",
+  "transforms.toJson.type": "org.apache.camel.kafkaconnector.transforms.SchemaAndStructToJsonTransform",
+  "transforms.toJson.converter.type": "value",
+  "transforms.toJson.schemas.enable": "false",
+  "errors.tolerance": "all",
+  "errors.log.enable": "true",
+  "errors.deadletterqueue.topic.name": "orders.enriched.v1-connect-dlt",
+  "errors.deadletterqueue.topic.replication.factor": "3",
+  "errors.deadletterqueue.context.headers.enable": "true",
+  "consumer.override.isolation.level": "read_committed"
+}
